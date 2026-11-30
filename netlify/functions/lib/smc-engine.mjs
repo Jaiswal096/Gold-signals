@@ -530,6 +530,27 @@ function buildConfluencesAndMeta({
   };
 }
 
+export function resolveGoldStrategyKey(rawStrategy = '', nowIso = null) {
+  const s = String(rawStrategy || '').toUpperCase();
+  if (s === 'OB_LIQUIDITY_SWEEP' || s === 'ICT_LIQUIDITY_SWEEP' || s === 'OB_SWEEP') return 'ob_liquidity_sweep';
+  if (s === 'FVG_PULLBACK_EMA' || s === 'EMA_9_15_SMC' || s === 'FRESH_SD') return 'fvg_ema_expansion';
+  if (s.startsWith('PA_') || s === 'CLEAN_TRAFFIC') return 'pa_clean_traffic';
+  if (s === 'EMA_9_15_RIBBON' || s === 'EMA_9_15_PULLBACK') return 'ema_ribbon_pullback';
+  if (s.includes('SILVER_BULLET')) return 'silver_bullet_fvg';
+  if (s.includes('OVERLAP') || s.includes('ORB')) return 'ny_open_orb_sweep';
+
+  if (nowIso) {
+    const dt = new Date(nowIso);
+    if (!Number.isNaN(dt.getTime())) {
+      const utcH = dt.getUTCHours();
+      const estH = (utcH - 5 + 24) % 24;
+      if (estH === 10 || estH === 14) return 'silver_bullet_fvg';
+      if (utcH >= 12 && utcH < 16) return 'ny_open_orb_sweep';
+    }
+  }
+  return 'fvg_ema_expansion';
+}
+
 export function toSignalItem(row) {
   const dirUpper = String(row.direction || '').toUpperCase();
   const direction = dirUpper === 'SHORT' || dirUpper === 'SELL' ? 'SELL' : 'BUY';
@@ -592,12 +613,15 @@ export function toSignalItem(row) {
   const entryZone = row.entryZone || ind.entry_zone || (Array.isArray(ind.ob) ? ind.ob : Array.isArray(ind.fvg) ? ind.fvg : undefined);
   const tags = Array.isArray(row.tags) ? row.tags : (Array.isArray(ind.tags) ? ind.tags : [row.strategy || 'SMC', row.timeframe || 'M5']);
 
+  const strategyKey = row.strategyKey || ind.strategy_key || resolveGoldStrategyKey(row.strategy, row.createdAt || row.opened_at);
+
   return {
     id: String(row.id),
     symbol: row.symbol || row.pair || 'XAU/USD',
     direction,
     timeframe: row.timeframe || 'M5',
     status,
+    strategyKey,
     entry,
     ...(entryZone ? { entryZone } : {}),
     stopLoss,
@@ -766,6 +790,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       nowIso,
     });
 
+    const strategyKey = resolveGoldStrategyKey(strategy, nowIso);
     liveSignals.push({
       id: `SMC-${tf}-${dir}-${bucketTs}`,
       source: 'SMC_ENGINE',
@@ -774,6 +799,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       direction: dir,
       timeframe: tf,
       strategy,
+      strategyKey,
       entry_price: spot,
       stop_loss: sl,
       tp1,
@@ -787,6 +813,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       distance_pips: 0.0,
       indicators_json: {
         ...indicatorsBase,
+        strategy_key: strategyKey,
         entry_zone: meta.entryZone || null,
         expires_at: meta.expiresAt,
         invalidation_note: meta.invalidationNote,
@@ -934,6 +961,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       nowIso,
     });
 
+    const futureStrategyKey = resolveGoldStrategyKey(cand.strategy, nowIso);
     futureSetups.push({
       id: `SMC-${tf}-PENDING-${cand.dir}-${seenFuture.size}-${bucketTs}`,
       source: 'SMC_ENGINE',
@@ -942,6 +970,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       direction: cand.dir,
       timeframe: tf,
       strategy: cand.strategy,
+      strategyKey: futureStrategyKey,
       entry_price: Number(cand.entry.toFixed(2)),
       stop_loss: sl,
       tp1,
@@ -955,6 +984,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       distance_pips: distPips,
       indicators_json: {
         ...indicatorsBase,
+        strategy_key: futureStrategyKey,
         entry_zone: meta.entryZone || null,
         expires_at: meta.expiresAt,
         invalidation_note: meta.invalidationNote,

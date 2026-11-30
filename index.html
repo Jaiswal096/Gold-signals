@@ -4,9 +4,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MANUS MAX AI 6.0 — XAU/USD Institutional Signal Engine</title>
+  <title>Gold USD — XAU/USD Institutional Signals Terminal</title>
   <meta name="description"
-    content="Institutional-grade XAU/USD signal engine using Smart Money Concepts, ICT strategies, Lightweight Charts overlays, and Quantitative News Analysis. Real-time signals with SMC overlays, killzone timers, and news impact scoring." />
+    content="Gold USD — Institutional-grade XAU/USD signal terminal using Smart Money Concepts, Gold-Native Playbooks, Price Action, EMA 9/15 Ribbon, and Quantitative News Analysis." />
+  <meta property="og:title" content="Gold USD — XAU/USD Institutional Signals Terminal" />
+  <meta property="og:description"
+    content="Gold USD real-time XAU/USD institutional signals terminal with 6 Gold-Native Playbooks, broker-grade risk sizing, and TradingView charting." />
   <!-- Preconnect to CDNs for ultra-fast asset delivery -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -83,8 +86,8 @@
         <i data-lucide="cpu"></i>
       </div>
       <div class="logo-text">
-        <span class="brand-title">MANUS MAX <span class="badge-tag">AI 6.0</span></span>
-        <span class="brand-subtitle">Institutional XAU/USD Signal Engine • SMC • ICT • Quantitative News</span>
+        <span class="brand-title">GOLD USD <span class="badge-tag">XAU/USD</span></span>
+        <span class="brand-subtitle">Institutional XAU/USD Signals Terminal • SMC • Price Action • EMA 9/15</span>
       </div>
     </div>
 
@@ -787,14 +790,14 @@
     </section>
 
     <!-- ================================================================ -->
-    <!-- TAB 2: STRATEGY LIBRARY                                          -->
+    <!-- TAB 2: GOLD-NATIVE INSTITUTIONAL STRATEGY LIBRARY (6 PLAYBOOKS)  -->
     <!-- ================================================================ -->
     <section class="tab-content" id="tab-strategies">
 
       <div class="section-heading strategy-top-header">
         <div>
-          <h2>Institutional Strategy Library</h2>
-          <p>Four SMC &amp; Pro-Trader strategies powering the MANUS MAX signal engine — interactive playbook filters, live session readiness, and 1-click calculator presets.</p>
+          <h2>Gold-Native Institutional Strategy Library</h2>
+          <p>Six XAU/USD playbooks powering the Gold USD signal engine — mapped 1-to-1 with Live Signals (`SMC • Price Action • EMA 9/15 • Killzone`), dynamic TF calibration, pre-trade checklists, and Risk Calculator deep-links.</p>
         </div>
         <div class="strat-live-telemetry">
           <span class="strat-tel-chip font-mono">TF: <strong id="strat-active-tf" class="text-gold">M5</strong></span>
@@ -804,225 +807,42 @@
       </div>
 
       <div class="strategy-filter-bar" id="strategy-filter-bar">
-        <div class="strat-cat-pills" id="strat-cat-filters" role="group" aria-label="Filter Strategies">
-          <button type="button" class="filter-pill active" data-strat-filter="ALL">All Strategies (4)</button>
-          <button type="button" class="filter-pill" data-strat-filter="TF_MATCH">Synced Timeframe</button>
-          <button type="button" class="filter-pill" data-strat-filter="SMC">SMC / Liquidity</button>
-          <button type="button" class="filter-pill" data-strat-filter="SESSION">Session / Time-Based</button>
+        <div class="strat-cat-pills" id="strat-cat-filters" role="group" aria-label="Filter Gold Playbooks">
+          <button type="button" class="filter-pill active" data-strat-filter="ALL">All Playbooks (6)</button>
+          <button type="button" class="filter-pill" data-strat-filter="SMC">SMC</button>
+          <button type="button" class="filter-pill" data-strat-filter="PRICE_ACTION">Price Action</button>
+          <button type="button" class="filter-pill" data-strat-filter="EMA_MOMENTUM">EMA Momentum</button>
+          <button type="button" class="filter-pill" data-strat-filter="KILLZONE">Killzone</button>
         </div>
         <a href="#blueprint?tf=M5" class="btn btn-outline btn-xs" id="btn-jump-blueprint">
           <i data-lucide="file-code-2"></i> Open Blueprint &amp; API
         </a>
       </div>
 
-      <div class="strategy-lib-grid" id="strategy-lib-grid">
-
-        <!-- STRATEGY 1: ICT Power of 3 A-M-D -->
-        <div class="strategy-lib-card" data-strat-id="ict_amd" data-strat-cats="SMC SESSION" data-strat-tfs="M5 M15 H4 D1" data-strat-rr="4" data-strat-atr-mult="1.5">
-          <div class="strat-header">
-            <div class="strat-icon strat-icon-ict"><i data-lucide="triangle"></i></div>
-            <div class="strat-title-group">
-              <div class="strat-name">ICT Power of 3 (A-M-D)</div>
-              <div class="strat-source"><i data-lucide="youtube"></i> Michael Huddleston (ICT)</div>
-            </div>
-            <div class="strat-tf-tags">
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="M5">M5</button>
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="M15">M15</button>
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="H4">H4</button>
-            </div>
-          </div>
-
-          <!-- A-M-D Cycle Diagram -->
-          <div class="amd-cycle">
-            <div class="amd-phase amd-phase-a">
-              <span class="amd-letter amd-a-ltr">A</span>
-              <span class="amd-phase-name amd-a-name">ACCUMULATION</span>
-              <span class="amd-phase-desc">Asia 00–08 UTC</span>
-            </div>
-            <span class="amd-arrow">→</span>
-            <div class="amd-phase amd-phase-m">
-              <span class="amd-letter amd-m-ltr">M</span>
-              <span class="amd-phase-name amd-m-name">MANIPULATION</span>
-              <span class="amd-phase-desc">London Sweep</span>
-            </div>
-            <span class="amd-arrow">→</span>
-            <div class="amd-phase amd-phase-d">
-              <span class="amd-letter amd-d-ltr">D</span>
-              <span class="amd-phase-name amd-d-name">DISTRIBUTION</span>
-              <span class="amd-phase-desc">NY Trend</span>
-            </div>
-          </div>
-
-          <div class="formula-box">
-            <span class="formula-title">Engine Logic:</span>
-            <code class="formula-code">Detect Asia Range → Wait London Sweep of Hi/Lo → Enter NY Distribution</code>
-          </div>
-          <div class="strat-rules">
-            <div class="strat-rule-item"><span class="strat-rule-num">01</span>Identify Asia session high/low range
-              (candle consolidation zone)</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">02</span>London opens and sweeps liquidity
-              above/below Asia high/low (stop hunt)</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">03</span>Price reverses — enter on CHOCH
-              confirmation on M15 or M5</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">04</span>Target NY session HTF liquidity pool for
-              200–400 pip distribution</div>
-          </div>
-          <div class="strat-card-footer">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <span class="step-status status-in-progress"><i data-lucide="zap"></i> Active Strategy</span>
-              <span id="amd-current-phase" style="font-size:11px;color:var(--text-dim);">Phase: Calculating…</span>
-            </div>
-            <div class="strat-card-actions">
-              <button type="button" class="btn btn-outline btn-xs strat-apply-term" data-pref-tf="M15">Terminal Scan</button>
-              <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-rr="4" data-atr-mult="1.5" data-strat-name="ICT A-M-D">Size in Risk Calc</button>
-            </div>
-          </div>
+      <!-- Live Session Clock Strip (AMD + EST Silver Bullet Status) -->
+      <div class="strat-session-strip glass-card" id="strat-session-strip">
+        <div class="strat-session-item">
+          <span class="strat-sess-lbl text-gold font-mono">A-M-D PHASE</span>
+          <span id="amd-current-phase" class="strat-sess-val">Phase: Calculating…</span>
         </div>
-
-        <!-- STRATEGY 2: Raja Banks Clean Traffic -->
-        <div class="strategy-lib-card" data-strat-id="clean_traffic" data-strat-cats="SMC" data-strat-tfs="M30 H1" data-strat-rr="2" data-strat-atr-mult="1.2">
-          <div class="strat-header">
-            <div class="strat-icon strat-icon-raja"><i data-lucide="road"></i></div>
-            <div class="strat-title-group">
-              <div class="strat-name">Raja Banks — Clean Traffic Zones</div>
-              <div class="strat-source"><i data-lucide="youtube"></i> Raja Banks (YouTube)</div>
-            </div>
-            <div class="strat-tf-tags">
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="M30">M30</button>
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="H1">H1</button>
-            </div>
-          </div>
-
-          <div class="clean-traffic-visual">
-            <div class="ct-zone ct-resistance">SUPPLY<br>(Blocked)</div>
-            <span class="ct-arrow">✗</span>
-            <div class="ct-zone ct-clean">CLEAN<br>TRAFFIC ✓</div>
-            <span class="ct-arrow">→</span>
-            <div class="ct-zone ct-target">HTF TARGET<br>+20-50 Pips</div>
-          </div>
-
-          <div class="formula-box">
-            <span class="formula-title">Engine Logic:</span>
-            <code class="formula-code">H1/M30 Zone with NO historical resistance ahead = "Clean Traffic"</code>
-          </div>
-          <div class="strat-rules">
-            <div class="strat-rule-item"><span class="strat-rule-num">01</span>Identify H1 or M30 supply/demand zone as
-              potential entry</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">02</span>Scan price history above zone — must have
-              ZERO prior supply (clean path)</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">03</span>No historical resistance for 20–50 pips
-              above entry = valid "clean traffic" zone</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">04</span>Enter on first candle reaction at zone
-              boundary. Target: 20–50 pip scalp</div>
-          </div>
-          <div class="strat-card-footer">
-            <span class="step-status status-done"><i data-lucide="check"></i> Zones Scanned</span>
-            <div class="strat-card-actions">
-              <button type="button" class="btn btn-outline btn-xs strat-apply-term" data-pref-tf="M30">Terminal Scan</button>
-              <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-rr="2" data-atr-mult="1.2" data-strat-name="Clean Traffic">Size in Risk Calc</button>
-            </div>
-          </div>
+        <div class="strat-session-divider"></div>
+        <div class="strat-session-item sb-window" id="sb-window-1">
+          <span class="strat-sess-lbl font-mono">AM EST (10–11)</span>
+          <span class="sb-status sb-status-waiting" id="sb-chip-1">WAITING</span>
         </div>
-
-        <!-- STRATEGY 3: Ali (Vidollar) Fresh Supply/Demand -->
-        <div class="strategy-lib-card" data-strat-id="fresh_sd" data-strat-cats="SMC" data-strat-tfs="M15 H1 H4" data-strat-rr="3" data-strat-atr-mult="1.5">
-          <div class="strat-header">
-            <div class="strat-icon strat-icon-ali"><i data-lucide="layers"></i></div>
-            <div class="strat-title-group">
-              <div class="strat-name">Ali (Vidollar) — Fresh S/D Zones</div>
-              <div class="strat-source"><i data-lucide="youtube"></i> Ali Hassan (Vidollar)</div>
-            </div>
-            <div class="strat-tf-tags">
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="M15">M15</button>
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="H1">H1</button>
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="H4">H4</button>
-            </div>
-          </div>
-
-          <div class="formula-box">
-            <span class="formula-title">Engine Logic:</span>
-            <code class="formula-code">Fresh (Untested) Zone + Mandatory Liquidity Grab = High-Prob Entry</code>
-          </div>
-          <div class="strat-rules">
-            <div class="strat-rule-item"><span class="strat-rule-num">01</span><strong>Fresh Zone Only:</strong> Zone
-              must be untested (price never re-entered the zone since formation)</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">02</span><strong>Drop-Base-Rally (Demand)</strong>
-              or <strong>Rally-Base-Drop (Supply)</strong> pattern required</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">03</span><strong>Liquidity Grab
-                Mandatory:</strong> Price must spike into zone, sweep stop losses below swing low, then immediately
-              reverse</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">04</span>Enter after confirmation candle
-              (Engulfing / Pin Bar) on M5 or M15 within fresh zone</div>
-          </div>
-          <div class="strat-card-footer">
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <span class="step-status status-done"><i data-lucide="check"></i> Fresh Zones Mapped</span>
-              <span class="step-status"
-                style="background:rgba(139,92,246,0.12);color:var(--purple);border:1px solid rgba(139,92,246,0.3);"><i
-                  data-lucide="search"></i> Scanning Liq Grab</span>
-            </div>
-            <div class="strat-card-actions">
-              <button type="button" class="btn btn-outline btn-xs strat-apply-term" data-pref-tf="H1">Terminal Scan</button>
-              <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-rr="3" data-atr-mult="1.5" data-strat-name="Fresh S/D">Size in Risk Calc</button>
-            </div>
-          </div>
+        <div class="strat-session-divider"></div>
+        <div class="strat-session-item sb-window" id="sb-window-2">
+          <span class="strat-sess-lbl font-mono">PM EST (14–15)</span>
+          <span class="sb-status sb-status-waiting" id="sb-chip-2">WAITING</span>
         </div>
-
-        <!-- STRATEGY 4: ICT Silver Bullet -->
-        <div class="strategy-lib-card" data-strat-id="silver_bullet" data-strat-cats="SMC SESSION" data-strat-tfs="M1 M5 M15" data-strat-rr="3" data-strat-atr-mult="1.3">
-          <div class="strat-header">
-            <div class="strat-icon strat-icon-silver"><i data-lucide="crosshair"></i></div>
-            <div class="strat-title-group">
-              <div class="strat-name">ICT Silver Bullet</div>
-              <div class="strat-source"><i data-lucide="youtube"></i> Michael Huddleston (ICT)</div>
-            </div>
-            <div class="strat-tf-tags">
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="M1">M1</button>
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="M5">M5</button>
-              <button type="button" class="strat-tf strat-tf-btn" data-tf="M15">M15</button>
-            </div>
-          </div>
-
-          <div class="formula-box">
-            <span class="formula-title">Time-Based Setup:</span>
-            <code class="formula-code">10:00–11:00 AM EST  |  14:00–15:00 EST  →  FVG Fill Entry</code>
-          </div>
-
-          <!-- Silver Bullet Time Windows -->
-          <div class="silver-bullet-windows">
-            <div class="sb-window" id="sb-window-1">
-              <span class="sb-time">10:00–11:00</span>
-              <span class="sb-desc">AM EST — London/NY overlap. Look for M5 FVG fill after opening sweep.</span>
-              <span class="sb-status sb-status-waiting" id="sb-chip-1">WAITING</span>
-            </div>
-            <div class="sb-window" id="sb-window-2">
-              <span class="sb-time">14:00–15:00</span>
-              <span class="sb-desc">PM EST — NY afternoon. FVG fill + OB reaction. High accuracy window.</span>
-              <span class="sb-status sb-status-waiting" id="sb-chip-2">WAITING</span>
-            </div>
-          </div>
-
-          <div class="strat-rules">
-            <div class="strat-rule-item"><span class="strat-rule-num">01</span>Only trade during the two specified EST
-              time windows — no exceptions</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">02</span>Identify a Fair Value Gap (FVG) created
-              during the opening move</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">03</span>Wait for price to fill 50% of the FVG —
-              enter on M5 close inside FVG</div>
-            <div class="strat-rule-item"><span class="strat-rule-num">04</span>SL below FVG low. TP at previous session
-              high/low or next HTF OB</div>
-          </div>
-          <div class="strat-card-footer">
-            <span class="step-status status-in-progress" id="sb-overall-status"><i data-lucide="clock"></i> Monitoring
-              Windows</span>
-            <div class="strat-card-actions">
-              <button type="button" class="btn btn-outline btn-xs strat-apply-term" data-pref-tf="M5">Terminal Scan</button>
-              <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-rr="3" data-atr-mult="1.3" data-strat-name="Silver Bullet">Size in Risk Calc</button>
-            </div>
-          </div>
+        <div class="strat-session-divider"></div>
+        <div class="strat-session-item">
+          <span class="step-status status-in-progress" id="sb-overall-status"><i data-lucide="clock"></i> Monitoring Windows</span>
         </div>
-
       </div>
+
+      <!-- Dynamically rendered 6 GoldPlaybook cards -->
+      <div class="strategy-lib-grid" id="strategy-lib-grid"></div>
     </section>
 
     <!-- ================================================================ -->
@@ -1036,7 +856,7 @@
           <div class="card-header">
             <div class="chart-title">
               <i data-lucide="cpu" class="text-purple"></i>
-              <span>MANUS MAX Predictive Engine Architecture</span>
+              <span>Gold USD Predictive Engine Architecture</span>
             </div>
             <span class="badge-tag">LSTM Network</span>
           </div>
@@ -1399,7 +1219,7 @@
             </div>
 
             <div class="sltp-logic-table-wrapper">
-              <h4 class="sub-title">MANUS MAX Risk Methodologies Matrix</h4>
+              <h4 class="sub-title">Gold USD Risk Methodologies Matrix</h4>
               <table class="data-table">
                 <thead>
                   <tr>
@@ -1467,25 +1287,8 @@
         </div>
       </div>
 
-      <!-- Integrated Strategy Playbook Summary Strip inside #blueprint -->
-      <div class="bp-strategy-matrix" id="bp-strategy-matrix">
-        <div class="bp-strat-chip">
-          <span class="bp-strat-title text-gold">01 • ICT A-M-D Cycle</span>
-          <span class="bp-strat-desc">Asia Range → London Sweep → NY Expansion (1:2–1:6 RR)</span>
-        </div>
-        <div class="bp-strat-chip">
-          <span class="bp-strat-title text-emerald">02 • Clean Traffic Zones</span>
-          <span class="bp-strat-desc">M30/H1 unblocked liquidity corridors with ATR-verified SL</span>
-        </div>
-        <div class="bp-strat-chip">
-          <span class="bp-strat-title text-purple">03 • Fresh S/D + Liq Grab</span>
-          <span class="bp-strat-desc">Untested OB/FVG taps + Pin Bar / Engulfing confirmation</span>
-        </div>
-        <div class="bp-strat-chip">
-          <span class="bp-strat-title" style="color:var(--cyan);">04 • ICT Silver Bullet &amp; EMA 9/15</span>
-          <span class="bp-strat-desc">EST killzone windows + real-time EMA 9/15 crossover confluence</span>
-        </div>
-      </div>
+      <!-- Integrated 6 Gold-Native Playbooks Matrix inside #blueprint -->
+      <div class="bp-strategy-matrix" id="bp-strategy-matrix"></div>
 
       <div class="blueprint-grid">
 
@@ -1517,9 +1320,8 @@
             <div class="timeline-step step-complete">
               <div class="step-num font-mono">03</div>
               <div class="step-content">
-                <h4>Phase 3: Strategy Library Engine (4 Strategies)</h4>
-                <p>ICT A-M-D Cycle, Raja Banks Clean Traffic, Ali Vidollar Fresh S/D, ICT Silver Bullet time windows.
-                  All integrated into signal engine.</p>
+                <h4>Phase 3: Strategy Library Engine (6 Gold-Native Playbooks)</h4>
+                <p>6 Gold-Native Institutional Playbooks mapped 1-to-1 with Live Signals (OB Sweep, FVG + EMA 9/15, Clean Traffic PA, EMA Ribbon, Silver Bullet, LDN-NY Overlap), interactive Pre-Trade Checklists, and Risk Calculator deep-links.</p>
                 <span class="step-status status-done"><i data-lucide="check"></i> COMPLETED — v6.0</span>
               </div>
             </div>
@@ -1602,17 +1404,118 @@
 
   </main>
 
+  <!-- SHARED GOLD PLAYBOOK DETAIL DRAWER / MODAL -->
+  <div class="playbook-drawer-backdrop" id="playbook-drawer-backdrop" style="display:none;" aria-hidden="true">
+    <aside class="playbook-drawer glass-card" id="playbook-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="pb-drawer-title">
+      <div class="pb-drawer-head">
+        <div>
+          <div class="pb-drawer-badges" id="pb-drawer-badges"></div>
+          <h3 id="pb-drawer-title" class="pb-drawer-title">—</h3>
+          <p id="pb-drawer-subtitle" class="pb-drawer-subtitle">—</p>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs pb-drawer-close" id="btn-close-playbook-drawer" aria-label="Close Playbook Drawer">✕ Close</button>
+      </div>
+
+      <div class="pb-drawer-body">
+        <div class="pb-edge-callout">
+          <span class="pb-sec-label">Institutional Edge</span>
+          <p id="pb-drawer-edge">—</p>
+        </div>
+
+        <div class="pb-session-grid">
+          <div class="pb-meta-box">
+            <span class="pb-sec-label">Optimal Sessions (UTC)</span>
+            <strong id="pb-drawer-utc" class="font-mono">—</strong>
+          </div>
+          <div class="pb-meta-box">
+            <span class="pb-sec-label">EST Killzone Reference</span>
+            <strong id="pb-drawer-est" class="font-mono">—</strong>
+          </div>
+          <div class="pb-meta-box pb-avoid-box">
+            <span class="pb-sec-label">Avoid Conditions</span>
+            <strong id="pb-drawer-avoid">—</strong>
+          </div>
+        </div>
+
+        <!-- Timeframe Calibration Selector -->
+        <div class="pb-calibration-box">
+          <div class="pb-cal-head">
+            <span class="pb-sec-label">Timeframe Calibration</span>
+            <div class="pb-cal-tfs" id="pb-drawer-tfs"></div>
+          </div>
+          <div class="pb-cal-stats">
+            <div class="pb-cal-stat">
+              <span>HTF Bias Guide</span>
+              <strong id="pb-cal-bias">—</strong>
+            </div>
+            <div class="pb-cal-stat">
+              <span>Typical SL ($/oz)</span>
+              <strong id="pb-cal-sl" class="font-mono text-ruby">—</strong>
+            </div>
+            <div class="pb-cal-stat">
+              <span>Hold Window</span>
+              <strong id="pb-cal-hold" class="font-mono text-gold">—</strong>
+            </div>
+            <div class="pb-cal-stat">
+              <span>Sample TP1 Mult</span>
+              <strong id="pb-cal-tp1" class="font-mono text-emerald">—</strong>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mechanical Rules -->
+        <div class="pb-rules-section">
+          <span class="pb-sec-label">Mechanical Execution Sequence</span>
+          <ol class="pb-sequence-list" id="pb-drawer-sequence"></ol>
+        </div>
+
+        <div class="pb-triggers-grid">
+          <div class="pb-rule-card">
+            <span class="pb-sec-label text-emerald">Entry Trigger</span>
+            <p id="pb-drawer-entry">—</p>
+          </div>
+          <div class="pb-rule-card">
+            <span class="pb-sec-label text-ruby">Stop Loss Rule</span>
+            <p id="pb-drawer-sl-rule">—</p>
+          </div>
+          <div class="pb-rule-card">
+            <span class="pb-sec-label text-gold">Take Profit Rule</span>
+            <p id="pb-drawer-tp-rule">—</p>
+          </div>
+          <div class="pb-rule-card">
+            <span class="pb-sec-label text-purple">Invalidation Rule</span>
+            <p id="pb-drawer-invalidation">—</p>
+          </div>
+        </div>
+
+        <!-- Interactive Pre-Trade Checklist -->
+        <div class="pb-checklist-box">
+          <div class="pb-check-head">
+            <span class="pb-sec-label">Pre-Trade Readiness Gate</span>
+            <span class="badge-tag font-mono" id="pb-checklist-score">0 / 0 Ready</span>
+          </div>
+          <div class="pb-checklist-items" id="pb-drawer-checklist"></div>
+        </div>
+      </div>
+
+      <div class="pb-drawer-footer">
+        <button type="button" class="btn btn-outline btn-sm" id="btn-drawer-scan-terminal"><i data-lucide="activity"></i> Scan Matching Signals</button>
+        <button type="button" class="btn btn-gold btn-sm" id="btn-drawer-send-calc"><i data-lucide="calculator"></i> Size with Sample SL in Risk Calc</button>
+      </div>
+    </aside>
+  </div>
+
   <!-- FOOTER -->
   <footer class="footer">
     <div class="footer-container">
       <div class="footer-left">
-        <span class="footer-logo">MANUS MAX AI 6.0</span>
-        <span class="footer-copy">© 2026 XAU/USD Institutional Signal Engine. SMC • ICT • Lightweight Charts •
+        <span class="footer-logo">GOLD USD</span>
+        <span class="footer-copy">© 2026 Gold USD — XAU/USD Institutional Signals Terminal. SMC • Price Action • EMA 9/15 •
           Quantitative News.</span>
       </div>
       <div class="footer-disclaimer">
         <i data-lucide="alert-triangle"></i>
-        <span><strong>Disclaimer:</strong> Forex and Gold trading involves significant risk of loss. MANUS MAX is for
+        <span><strong>Disclaimer:</strong> Forex and Gold trading involves significant risk of loss. Gold USD is for
           quantitative research and educational purposes. Signals are algorithmic outputs, not financial advice. Past
           performance does not guarantee future results. Always use proper risk management.</span>
       </div>

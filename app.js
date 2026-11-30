@@ -1,14 +1,15 @@
 /* ==========================================================================
-   MANUS MAX AI 6.0 — XAU/USD Live Signal Engine
+   Gold USD — XAU/USD Live Signal Engine & Strategy Terminal
    Strictly binds to serverless endpoints:
      - GET /api/spot?tf=<tf>&include_candles=true
      - GET /api/signals/live?tf=<tf>
      - GET /api/signals/history?source=AUTO
      - GET/POST/DELETE /api/drawings
    Zero silent fake/demo signals disguised as live data.
-   Hash-query routing (#terminal?tf=M5), AbortController-backed polling,
+   Hash-query routing (#terminal?tf=M5, #blueprint?tf=M5, #risk?tf=M5),
+   6 Gold-Native Institutional Playbooks, AbortController-backed polling,
    explicit feed state machine (LOADING / LIVE / STALE / ERROR + Demo Mode),
-   2-column rectangular feed grid, and TradingView Full-Size Enlarge support.
+   broker-grade calculateXauRisk() engine, and TradingView Enlarge support.
    ========================================================================== */
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -74,7 +75,278 @@ document.addEventListener('DOMContentLoaded', () => {
     calcSeeded: false,
     calcDirection: 'BUY',
     strategyFilter: 'ALL',
+    feedStrategyFilter: null,
+    activePlaybookId: null,
+    playbookCalTf: null,
+    playbookChecklistState: {},
   };
+
+  /* ========================================================================
+     1B. 6 GOLD-NATIVE INSTITUTIONAL PLAYBOOKS (Canonical Schema)
+     ======================================================================== */
+  const GOLD_PLAYBOOKS = [
+    {
+      id: 'ob_liquidity_sweep',
+      shortName: 'OB Sweep (A-M-D)',
+      name: 'Order Block & Liquidity Sweep (ICT A-M-D)',
+      subtitle: 'Institutional Accumulation–Manipulation–Distribution off fresh Order Blocks',
+      category: 'SMC',
+      regime: 'REVERSAL_SWEEP',
+      badgeTags: ['OB Sweep', 'A-M-D', 'SMC'],
+      winRateProfile: 'High R:R',
+      targetRR: '1:3.0 – 1:6.0',
+      optimalSessionsUTC: '07:00–10:30 UTC (London Sweep) & 12:30–16:00 UTC (NY Distribution)',
+      killzoneEST: '02:00–05:30 AM EST & 07:30–11:00 AM EST',
+      avoidConditions: 'Thin Asian midday consolidation (<$3 range) & 30m before CPI/NFP/FOMC releases',
+      edgeSummary: 'Captures dealer stop-hunts above/below Asia range before repricing from an unmitigated institutional Order Block.',
+      timeframeCalibration: {
+        M1: { htfBias: 'M15 Structure', typicalSlUsd: '$3.00–$4.20', holdWindow: '15–45m', sampleSlDistance: 3.5, sampleTp1Multiple: 2.5 },
+        M5: { htfBias: 'M30 / H1 OB', typicalSlUsd: '$4.50–$6.50', holdWindow: '45m–2h', sampleSlDistance: 5.5, sampleTp1Multiple: 3.0 },
+        M15: { htfBias: 'H1 / H4 Structure', typicalSlUsd: '$6.50–$9.50', holdWindow: '2–5h', sampleSlDistance: 8.0, sampleTp1Multiple: 3.0 },
+        M30: { htfBias: 'H4 / D1 Swing', typicalSlUsd: '$9.00–$12.50', holdWindow: '4–10h', sampleSlDistance: 10.5, sampleTp1Multiple: 3.5 },
+        H1: { htfBias: 'D1 Liquidity Pool', typicalSlUsd: '$12.00–$17.00', holdWindow: '8–24h', sampleSlDistance: 14.0, sampleTp1Multiple: 3.5 },
+        H4: { htfBias: 'Weekly High/Low', typicalSlUsd: '$20.00–$28.00', holdWindow: '1–4d', sampleSlDistance: 24.0, sampleTp1Multiple: 4.0 },
+      },
+      executionSequence: [
+        'Mark Asian Session (00:00–08:00 UTC) Equal Highs / Equal Lows as resting liquidity pools.',
+        'Wait for London or Early NY spike to sweep stops cleanly beyond the Asian extreme.',
+        'Confirm opposing displacement candle creating a Market Structure Shift (CHoCH) + fresh Order Block.',
+        'Place limit/market execution at the proximal OB boundary with hard SL beyond the sweep wick.',
+      ],
+      entryTrigger: 'Sweep of session Hi/Lo followed by CHoCH displacement back inside an untested Order Block.',
+      stopLossRule: 'Beyond the liquidity sweep wick extreme + buffer ($1.00–$2.00 on XAU/USD).',
+      takeProfitRule: 'Scale 50% at 1:3.0 opposite internal liquidity; trail remainder to NY session HTF pool (1:5.0–1:6.0).',
+      invalidationRule: 'Full candle body close beyond the distal edge of the Order Block negates the reversal.',
+      preTradeChecklist: [
+        'Prior session high/low liquidity pool was visibly swept',
+        'Opposing displacement created clear CHoCH/BOS shift',
+        'Entry aligns with DXY inverse bias & real-yield direction',
+        'No Tier-1 red folder macro release within next 45 minutes',
+      ],
+    },
+    {
+      id: 'fvg_ema_expansion',
+      shortName: 'FVG + EMA 9/15',
+      name: 'Fresh FVG Imbalance + EMA 9/15 Mitigation',
+      subtitle: 'Untested Fair Value Gap mitigation aligned with dynamic EMA 9/15 momentum ribbon',
+      category: 'SMC',
+      regime: 'TREND_EXPANSION',
+      badgeTags: ['Fresh FVG', 'EMA 9/15', 'SMC'],
+      winRateProfile: 'Balanced',
+      targetRR: '1:2.5 – 1:4.5',
+      optimalSessionsUTC: '08:00–11:30 UTC (London Trend) & 13:00–17:00 UTC (NY Impulse)',
+      killzoneEST: '03:00–06:30 AM EST & 08:00 AM–12:00 PM EST',
+      avoidConditions: 'Flat intertwined EMA 9/15 (<$0.60 spread) or pre-rebalanced 100%-filled FVGs',
+      edgeSummary: 'Exploits algorithmic repricing back into single-print Fair Value Gaps while institutional order flow trends along EMA 9/15.',
+      timeframeCalibration: {
+        M1: { htfBias: 'M15 Trend', typicalSlUsd: '$2.80–$4.00', holdWindow: '10–35m', sampleSlDistance: 3.2, sampleTp1Multiple: 2.5 },
+        M5: { htfBias: 'M15 / H1 Trend', typicalSlUsd: '$4.20–$6.00', holdWindow: '30m–2h', sampleSlDistance: 5.0, sampleTp1Multiple: 2.5 },
+        M15: { htfBias: 'H1 / H4 Impulse', typicalSlUsd: '$6.00–$8.80', holdWindow: '1.5–4h', sampleSlDistance: 7.5, sampleTp1Multiple: 3.0 },
+        M30: { htfBias: 'H4 Momentum', typicalSlUsd: '$8.50–$11.50', holdWindow: '3–8h', sampleSlDistance: 10.0, sampleTp1Multiple: 3.0 },
+        H1: { htfBias: 'D1 Trend Bias', typicalSlUsd: '$11.50–$15.50', holdWindow: '6–18h', sampleSlDistance: 13.5, sampleTp1Multiple: 3.5 },
+        H4: { htfBias: 'Macro Trend Leg', typicalSlUsd: '$18.00–$25.00', holdWindow: '1–3d', sampleSlDistance: 21.0, sampleTp1Multiple: 3.5 },
+      },
+      executionSequence: [
+        'Verify strong directional impulse with EMA 9 cleanly separated above EMA 15 (Long) or below (Short).',
+        'Isolate the unmitigated 3-candle Fair Value Gap (FVG) left inside the impulse leg.',
+        'Wait for controlled pullback to tap 50% Equilibrium (CE) of the FVG confluencing with EMA 9/15.',
+        'Execute on rejection close maintaining ribbon separation without closing past FVG distal boundary.',
+      ],
+      entryTrigger: 'Price taps untested FVG 50% CE coinciding with dynamic EMA 9/15 ribbon support/resistance.',
+      stopLossRule: 'Just beyond the 3-candle FVG origin candle extreme (or 1.4× ATR(14), whichever is tighter/structural).',
+      takeProfitRule: 'TP1 50% close at 1:2.5 into the impulse swing high/low; TP2 1:4.0 measured projection.',
+      invalidationRule: 'Inverse FVG (IFVG) closure or EMA 9 crossing back against trend setup invalidates continuation.',
+      preTradeChecklist: [
+        'FVG is 100% fresh (never previously mitigated)',
+        'EMA 9 and EMA 15 are fanned in trade direction',
+        'Pullback volume / candle bodies show deceleration vs impulse',
+        'Minimum 1:2.5 R:R remains clear ahead of next opposing OB',
+      ],
+    },
+    {
+      id: 'pa_clean_traffic',
+      shortName: 'Clean Traffic PA',
+      name: 'Clean Traffic Breakout & Wick Rejection',
+      subtitle: 'Unblocked M30/H1 liquidity corridors triggered by engulfing or rejection wick',
+      category: 'PRICE_ACTION',
+      regime: 'RANGE_BREAKOUT',
+      badgeTags: ['Clean Traffic', 'Pin / Engulf', 'Price Action'],
+      winRateProfile: 'High Precision',
+      targetRR: '1:2.0 – 1:3.5',
+      optimalSessionsUTC: '07:30–11:00 UTC & 13:30–17:30 UTC (High Volume Corridors)',
+      killzoneEST: '02:30–06:00 AM EST & 08:30 AM–12:30 PM EST',
+      avoidConditions: 'Choppy overlapping S/D zones within 20 pips of target ("dirty traffic" clusters)',
+      edgeSummary: 'Selects M30/H1 breakout corridors devoid of historical supply/demand friction so Gold travels rapidly once key levels break.',
+      timeframeCalibration: {
+        M1: { htfBias: 'M15 Key Level', typicalSlUsd: '$3.00–$4.00', holdWindow: '10–30m', sampleSlDistance: 3.5, sampleTp1Multiple: 2.0 },
+        M5: { htfBias: 'M30 / H1 Range', typicalSlUsd: '$4.50–$6.20', holdWindow: '30–90m', sampleSlDistance: 5.0, sampleTp1Multiple: 2.0 },
+        M15: { htfBias: 'H1 Clean Range', typicalSlUsd: '$6.00–$8.50', holdWindow: '1–3h', sampleSlDistance: 7.0, sampleTp1Multiple: 2.5 },
+        M30: { htfBias: 'H4 Corridor', typicalSlUsd: '$8.00–$11.00', holdWindow: '2–6h', sampleSlDistance: 9.5, sampleTp1Multiple: 2.5 },
+        H1: { htfBias: 'D1 Corridor', typicalSlUsd: '$11.00–$15.00', holdWindow: '4–12h', sampleSlDistance: 12.5, sampleTp1Multiple: 3.0 },
+        H4: { htfBias: 'Weekly Range', typicalSlUsd: '$17.00–$23.00', holdWindow: '12–48h', sampleSlDistance: 20.0, sampleTp1Multiple: 3.0 },
+      },
+      executionSequence: [
+        'Map the nearest M30/H1 structural high/low ceiling or floor with prior rapid candle-body expansion left of price.',
+        'Confirm zero historical consolidation pockets ("clean traffic") for at least 20–50 pips past the trigger level.',
+        'Wait for decisive candle closure past the zone boundary OR top-wick liquidity rejection + engulfing confirmation.',
+        'Enter on weak pullback wick fill; let unobstructed imbalance accelerate price to next opposing swing.',
+      ],
+      entryTrigger: 'Verified Engulfing, Pin Bar rejection wick (>=60% wick), or strong body close clearing Clean Traffic boundary.',
+      stopLossRule: 'Below/above the prior H1/M30 candle flip low/high or 1.2× ATR(14).',
+      takeProfitRule: 'TP1 50% at 1:2.0 ($20–$50 XAU corridor step); move SL to breakeven for 1:3.5 next structural pocket.',
+      invalidationRule: 'Immediate full-body reclaim back inside the broken range signals false breakout.',
+      preTradeChecklist: [
+        'Clear minimum $3.00+ empty corridor ahead of entry level',
+        'Confirmation candle shows decisive body/wick pressure (not Doji)',
+        'Trigger aligns with active London or NY volume surge',
+        'Spread <= $0.35 so scalp R:R remains >= 1:2.0 net',
+      ],
+    },
+    {
+      id: 'ema_ribbon_pullback',
+      shortName: 'EMA 9/15 Ribbon',
+      name: 'EMA 9/15 Institutional Trend Pullback',
+      subtitle: 'Dynamic trend-continuation entries off EMA 9/15 ribbon with RSI 45–65 momentum filter',
+      category: 'EMA_MOMENTUM',
+      regime: 'TREND_EXPANSION',
+      badgeTags: ['EMA 9/15', 'Trend Flow', 'Momentum'],
+      winRateProfile: 'High Precision',
+      targetRR: '1:2.0 – 1:4.0',
+      optimalSessionsUTC: '08:00–12:00 UTC & 13:30–18:00 UTC (Sustained Trend Days)',
+      killzoneEST: '03:00–07:00 AM EST & 08:30 AM–01:00 PM EST',
+      avoidConditions: 'ADX/choppy mean-reversion days when EMA 9 and EMA 15 cross repeatedly every 5–10 bars',
+      edgeSummary: 'Rides sustained Gold macro trends via shallow pullbacks to the 9/15 EMA dynamic value zone before late-trend exhaustion.',
+      timeframeCalibration: {
+        M1: { htfBias: 'M5 / M15 EMA Trend', typicalSlUsd: '$2.50–$3.60', holdWindow: '10–30m', sampleSlDistance: 3.0, sampleTp1Multiple: 2.0 },
+        M5: { htfBias: 'M15 / M30 EMA Trend', typicalSlUsd: '$4.00–$5.80', holdWindow: '25–90m', sampleSlDistance: 4.5, sampleTp1Multiple: 2.0 },
+        M15: { htfBias: 'H1 EMA Stack', typicalSlUsd: '$5.50–$8.00', holdWindow: '1–4h', sampleSlDistance: 6.5, sampleTp1Multiple: 2.5 },
+        M30: { htfBias: 'H4 EMA Alignment', typicalSlUsd: '$8.00–$10.50', holdWindow: '3–7h', sampleSlDistance: 9.0, sampleTp1Multiple: 2.5 },
+        H1: { htfBias: 'D1 Momentum', typicalSlUsd: '$11.00–$14.50', holdWindow: '6–16h', sampleSlDistance: 12.5, sampleTp1Multiple: 3.0 },
+        H4: { htfBias: 'Macro Swing Trend', typicalSlUsd: '$16.00–$22.00', holdWindow: '1–3d', sampleSlDistance: 19.0, sampleTp1Multiple: 3.5 },
+      },
+      executionSequence: [
+        'Confirm EMA 9 > EMA 15 > EMA 50 (Bullish) or EMA 9 < EMA 15 < EMA 50 (Bearish) on both execution TF and +1 HTF.',
+        'Ensure RSI(14) holds healthy trend territory (45–68 Long / 32–55 Short) without bearish/bullish divergence.',
+        'Wait for mean-reversion wick/pullback to kiss EMA 9 or EMA 15 without breaking prior higher-low/lower-high.',
+        'Execute as resumption candle closes cleanly back above EMA 9 (Buy) or below EMA 9 (Sell).',
+      ],
+      entryTrigger: 'Price pulls back into EMA 9/15 zone and closes strongly back with primary trend slope.',
+      stopLossRule: 'Below/above the pullback swing + EMA 15 buffer (approx. 1.2–1.5× ATR(14)).',
+      takeProfitRule: 'TP1 50% at 1:2.0; trail runner under/above EMA 15 or exit at 1:3.5–1:4.0 Bollinger extreme.',
+      invalidationRule: 'Decisive crossover of EMA 9 through EMA 15 against the trade closes runner.',
+      preTradeChecklist: [
+        'EMA 9 / 15 / 50 stack is strictly ordered with visible slope',
+        'RSI(14) confirms momentum with room before overbought/oversold',
+        'Bollinger Band width is expanding rather than contracting',
+        'Price has not over-extended >2.5× ATR away from EMA 15',
+      ],
+    },
+    {
+      id: 'silver_bullet_fvg',
+      shortName: 'Silver Bullet EST',
+      name: 'ICT Silver Bullet (10–11 AM & 2–3 PM EST)',
+      subtitle: 'Strict EST 60-minute liquidity sweep into 50% FVG retracement execution',
+      category: 'KILLZONE',
+      regime: 'PRECISION_WINDOW',
+      badgeTags: ['Silver Bullet', 'EST Window', 'FVG 50%'],
+      winRateProfile: 'High Precision',
+      targetRR: '1:2.0 – 1:3.5',
+      optimalSessionsUTC: '15:00–16:00 UTC (AM EST) & 19:00–20:00 UTC (PM EST) [Winter EST]',
+      killzoneEST: '10:00–11:00 AM EST & 14:00–15:00 EST (Strict Window Only)',
+      avoidConditions: 'Zero trades outside the two 60-minute EST windows or after window already delivered 1:3 move',
+      edgeSummary: 'Isolates institutional NY morning fix & PM session algorithmic liquidity runs that consistently form clean M1/M5 FVGs.',
+      timeframeCalibration: {
+        M1: { htfBias: 'M5 / M15 EST High/Low', typicalSlUsd: '$2.50–$3.80', holdWindow: '10–40m', sampleSlDistance: 3.2, sampleTp1Multiple: 2.0 },
+        M5: { htfBias: 'M15 / H1 Session Draw', typicalSlUsd: '$4.00–$5.50', holdWindow: '20–60m', sampleSlDistance: 4.8, sampleTp1Multiple: 2.5 },
+        M15: { htfBias: 'H1 Session Draw', typicalSlUsd: '$5.50–$7.50', holdWindow: '45m–2h', sampleSlDistance: 6.5, sampleTp1Multiple: 2.5 },
+        M30: { htfBias: 'NY Session Range', typicalSlUsd: '$7.50–$10.00', holdWindow: '1.5–4h', sampleSlDistance: 8.5, sampleTp1Multiple: 3.0 },
+        H1: { htfBias: 'Intraday Draw on Liq', typicalSlUsd: '$10.00–$14.00', holdWindow: '3–8h', sampleSlDistance: 12.0, sampleTp1Multiple: 3.0 },
+        H4: { htfBias: 'HTF NY Close Target', typicalSlUsd: '$15.00–$21.00', holdWindow: '8–24h', sampleSlDistance: 18.0, sampleTp1Multiple: 3.0 },
+      },
+      executionSequence: [
+        'Wait strictly for clock inside 10:00–11:00 AM EST or 14:00–15:00 EST.',
+        'Identify the nearest obvious 15m/60m swing high or low liquidity pool acting as magnet.',
+        'After the opening sweep inside the hour, spot the first displacement Fair Value Gap (FVG) on M5 or M1.',
+        'Enter at 50% FVG retracement targeting opposite session draw on liquidity before hour closes.',
+      ],
+      entryTrigger: 'M1/M5 FVG fill inside 10–11 AM or 2–3 PM EST immediately after prior short-term sweep.',
+      stopLossRule: 'Above/below the FVG displacement origin candle extreme.',
+      takeProfitRule: 'TP1 50% at 1:2.0; exit remainder at nearest 15m/1h liquidity pool high/low (up to 1:3.5).',
+      invalidationRule: 'Clock exits the 60-minute EST window filled/unfilled with flat displacement.',
+      preTradeChecklist: [
+        'Clock confirmed inside AM (10–11) or PM (14–15) EST Silver Bullet window',
+        'Pre-window high/low was swept inside current hour',
+        'Clear M1/M5 displacement FVG formed toward target pool',
+        'Target liquidity draw sits at least 2× stop distance away',
+      ],
+    },
+    {
+      id: 'ny_open_orb_sweep',
+      shortName: 'LDN-NY Overlap',
+      name: 'London / NY Overlap Break & Retest Sweep',
+      subtitle: 'COMEX Open + London Fix range breakout retest off pre-session high/low liquidity',
+      category: 'KILLZONE',
+      regime: 'RANGE_BREAKOUT',
+      badgeTags: ['LDN-NY Overlap', 'COMEX Open', 'Sweep & Retest'],
+      winRateProfile: 'High R:R',
+      targetRR: '1:2.5 – 1:5.0',
+      optimalSessionsUTC: '12:00–16:00 UTC (COMEX Open 13:20 UTC + LDN-NY Overlap Peak Volume)',
+      killzoneEST: '07:00–11:00 AM EST (08:20 AM COMEX Open Peak)',
+      avoidConditions: 'US Federal holidays (shallow NY volume) or days where London already completed >1.5× ADR before 12:00 UTC',
+      edgeSummary: 'Monetizes COMEX futures open + London PM Fix volume collisions via false-break sweeps and true opening-range breakouts.',
+      timeframeCalibration: {
+        M1: { htfBias: 'M15 Pre-NY Range', typicalSlUsd: '$3.20–$4.50', holdWindow: '15–45m', sampleSlDistance: 3.8, sampleTp1Multiple: 2.5 },
+        M5: { htfBias: 'M30 / H1 Pre-NY High/Low', typicalSlUsd: '$4.80–$6.80', holdWindow: '40m–2.5h', sampleSlDistance: 5.8, sampleTp1Multiple: 2.5 },
+        M15: { htfBias: 'H1 London Range', typicalSlUsd: '$6.80–$9.50', holdWindow: '1.5–4.5h', sampleSlDistance: 8.2, sampleTp1Multiple: 3.0 },
+        M30: { htfBias: 'H4 ADR Projection', typicalSlUsd: '$9.50–$13.00', holdWindow: '3–8h', sampleSlDistance: 11.0, sampleTp1Multiple: 3.0 },
+        H1: { htfBias: 'D1 ADR Expansion', typicalSlUsd: '$13.00–$17.50', holdWindow: '6–18h', sampleSlDistance: 15.0, sampleTp1Multiple: 3.5 },
+        H4: { htfBias: 'Weekly Pivot Range', typicalSlUsd: '$19.00–$26.00', holdWindow: '1–3d', sampleSlDistance: 22.0, sampleTp1Multiple: 4.0 },
+      },
+      executionSequence: [
+        'Box the London-morning pre-NY consolidation range (10:00–12:30 UTC High/Low) ahead of COMEX open.',
+        'Observe 12:30–14:00 UTC initial COMEX liquidity expansion breaking out of the range.',
+        'Wait for retest into the broken range boundary / overlapping breaker block rather than chasing first spike.',
+        'Scale out toward daily ADR projection or London session opposing high/low pool.',
+      ],
+      entryTrigger: 'Retest hold of the COMEX/Overlap opening range break or breaker block with M5/M15 confirmation.',
+      stopLossRule: 'Inside the opposite edge of the opening range breaker + $1.00 XAU buffer.',
+      takeProfitRule: 'TP1 50% at 1:2.5; trail remainder toward Daily ADR expansion limit (1:4.0–1:5.0).',
+      invalidationRule: 'Price re-accepts >50% back inside the pre-NY box for two consecutive M5/M15 closes.',
+      preTradeChecklist: [
+        'Pre-NY consolidation range cleanly boxed prior to 12:30 UTC',
+        'Daily Gold ADR consumed < 75% (expansion fuel remains)',
+        'Wait completed for first retest rather than chasing spike',
+        'COMEX + DXY correlation confirms directional flow',
+      ],
+    },
+  ];
+  window.GOLD_PLAYBOOKS = GOLD_PLAYBOOKS;
+
+  function resolveGoldStrategyKey(rawStrategy = '', nowIso = null) {
+    const s = String(rawStrategy || '').toUpperCase();
+    if (s === 'OB_LIQUIDITY_SWEEP' || s === 'ICT_LIQUIDITY_SWEEP' || s === 'OB_SWEEP') return 'ob_liquidity_sweep';
+    if (s === 'FVG_PULLBACK_EMA' || s === 'EMA_9_15_SMC' || s === 'FRESH_SD') return 'fvg_ema_expansion';
+    if (s.startsWith('PA_') || s === 'CLEAN_TRAFFIC') return 'pa_clean_traffic';
+    if (s === 'EMA_9_15_RIBBON' || s === 'EMA_9_15_PULLBACK') return 'ema_ribbon_pullback';
+    if (s.includes('SILVER_BULLET')) return 'silver_bullet_fvg';
+    if (s.includes('OVERLAP') || s.includes('ORB')) return 'ny_open_orb_sweep';
+
+    if (nowIso) {
+      const dt = new Date(nowIso);
+      if (!Number.isNaN(dt.getTime())) {
+        const utcH = dt.getUTCHours();
+        const estH = (utcH - 5 + 24) % 24;
+        if (estH === 10 || estH === 14) return 'silver_bullet_fvg';
+        if (utcH >= 12 && utcH < 16) return 'ny_open_orb_sweep';
+      }
+    }
+    return 'fvg_ema_expansion';
+  }
+  window.resolveGoldStrategyKey = resolveGoldStrategyKey;
+
+  function getPlaybookById(id) {
+    return GOLD_PLAYBOOKS.find((p) => p.id === id) || GOLD_PLAYBOOKS[0];
+  }
 
   let spotPollTimerId = null;
   let signalsPollTimerId = null;
@@ -204,7 +476,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function showHttpErrorBanner(context, message) {
-    console.error('[MANUS MAX]', context, message);
+    console.error('[Gold USD]', context, message);
     const terminal = document.getElementById('tab-terminal');
     if (!terminal) return;
     let bar = document.getElementById('http-error-banner');
@@ -280,7 +552,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (typeof data.showIndicators === 'boolean') state.showIndicators = data.showIndicators;
       }
     } catch (err) {
-      console.warn('[MANUS MAX] initPersistence', err.message);
+      console.warn('[Gold USD] initPersistence', err.message);
     }
   }
 
@@ -293,7 +565,7 @@ document.addEventListener('DOMContentLoaded', () => {
         lastSaved: new Date().toISOString(),
       }));
     } catch (err) {
-      console.warn('[MANUS MAX] savePersistence', err.message);
+      console.warn('[Gold USD] savePersistence', err.message);
     }
   }
 
@@ -638,12 +910,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const invalidationNote = raw.invalidationNote || ind.invalidation_note ||
       `${raw.timeframe || state.timeframe} close ${direction === 'BUY' ? 'below' : 'above'} $${stopLoss.toFixed(2)} invalidates setup`;
 
+    const strategyKey = raw.strategyKey || ind.strategy_key || resolveGoldStrategyKey(raw.strategy, raw.createdAt || raw.opened_at);
+
     return {
       id: String(raw.id),
       symbol: raw.symbol || raw.pair || 'XAU/USD',
       direction,
       timeframe: raw.timeframe || state.timeframe,
       status,
+      strategyKey,
       entry,
       ...(entryZone ? { entryZone } : {}),
       stopLoss,
@@ -1198,6 +1473,11 @@ document.addEventListener('DOMContentLoaded', () => {
       items = items.filter((sig) => sig.status === 'ACTIVE' || sig.status === 'PENDING');
     }
 
+    // Playbook strategy filter (1-to-1 strategyKey match when invoked from Strategy Library)
+    if (state.feedStrategyFilter) {
+      items = items.filter((sig) => sig.strategyKey === state.feedStrategyFilter);
+    }
+
     return items;
   }
 
@@ -1375,6 +1655,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const macro = sig.confidence_macro ?? sig.confidence;
     const tech = sig.confidence_tech ?? sig.confidence;
     const tagsHtml = (sig.tags || []).map((t) => `<span class="sig-tag-pill">${escapeHtml(t)}</span>`).join('');
+    const pb = getPlaybookById(sig.strategyKey);
+    const pbChipHtml = `<button type="button" class="sig-playbook-btn" data-open-playbook="${escapeHtml(pb.id)}" data-pb-tf="${escapeHtml(sig.timeframe)}" title="Open ${escapeHtml(pb.name)} Playbook">${escapeHtml(pb.shortName)} ↗</button>`;
 
     return {
       className: `sig-item sig-rect-card ${dirClass} ${statusBorderClass}${isActive ? ' sig-active' : ''}`,
@@ -1436,7 +1718,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
 
         <div class="sig-footer">
-          <div class="sig-tags-row">${tagsHtml}</div>
+          <div class="sig-tags-row">${tagsHtml}${pbChipHtml}</div>
           <span class="sig-time">${formatUtcTimestamp(sig.createdAt)}</span>
         </div>
 
@@ -1480,13 +1762,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const filtered = getFilteredSignals();
     const countEl = document.getElementById('signals-count-badge');
+    const activePbSuffix = state.feedStrategyFilter ? ` • ${getPlaybookById(state.feedStrategyFilter).shortName}` : '';
     if (countEl) {
       if (state.demoMode) {
-        countEl.textContent = `${filtered.length} Demo ${filtered.length === 1 ? 'Setup' : 'Setups'}`;
+        countEl.textContent = `${filtered.length} Demo ${filtered.length === 1 ? 'Setup' : 'Setups'}${activePbSuffix}`;
       } else if (state.feedActiveOnly) {
-        countEl.textContent = `${filtered.length} Live ${filtered.length === 1 ? 'Trigger' : 'Triggers'}`;
+        countEl.textContent = `${filtered.length} Live ${filtered.length === 1 ? 'Trigger' : 'Triggers'}${activePbSuffix}`;
       } else {
-        countEl.textContent = `${filtered.length} Active ${filtered.length === 1 ? 'Setup' : 'Setups'}`;
+        countEl.textContent = `${filtered.length} Active ${filtered.length === 1 ? 'Setup' : 'Setups'}${activePbSuffix}`;
       }
     }
 
@@ -1496,13 +1779,16 @@ document.addEventListener('DOMContentLoaded', () => {
       const dirDesc = state.feedDirFilter === 'ALL' ? '' : `${state.feedDirFilter} `;
       const statusDesc = state.feedActiveOnly ? 'LIVE triggered ' : '';
 
+      const pbDesc = state.feedStrategyFilter ? ` matching <strong>${escapeHtml(getPlaybookById(state.feedStrategyFilter).shortName)}</strong>` : '';
+
       container.innerHTML = `
         <div class="feed-empty-state">
           <div class="feed-empty-msg">
-            No ${escapeHtml(statusDesc)}${escapeHtml(dirDesc)}setups matched on <strong>${escapeHtml(scopeDesc)}</strong> at ${formatPrice(state.goldPrice)}.
+            No ${escapeHtml(statusDesc)}${escapeHtml(dirDesc)}setups${pbDesc} matched on <strong>${escapeHtml(scopeDesc)}</strong> at ${formatPrice(state.goldPrice)}.
             ${totalAcrossAllTfs > 0 ? `<span style="color:var(--text-secondary);">(${totalAcrossAllTfs} setup${totalAcrossAllTfs === 1 ? '' : 's'} available across multi-TF / all filters)</span>` : ''}
           </div>
           <div class="feed-empty-actions">
+            ${state.feedStrategyFilter ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-all-playbooks">All Playbooks</button>` : ''}
             ${state.feedDirFilter !== 'ALL' ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-all-dir">Show All Directions</button>` : ''}
             ${state.feedActiveOnly ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-include-pending">Include Queued Setups</button>` : ''}
             ${!state.feedShowAllTfs && totalAcrossAllTfs > 0 ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-all-tfs">Show All TFs (${totalAcrossAllTfs})</button>` : ''}
@@ -1511,6 +1797,10 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       `;
 
+      document.getElementById('btn-empty-all-playbooks')?.addEventListener('click', () => {
+        state.feedStrategyFilter = null;
+        renderSignalFeed();
+      });
       document.getElementById('btn-empty-all-dir')?.addEventListener('click', () => setFeedDirectionFilter('ALL'));
       document.getElementById('btn-empty-include-pending')?.addEventListener('click', () => setFeedActiveOnly(false));
       document.getElementById('btn-empty-all-tfs')?.addEventListener('click', () => setFeedTfScope(true));
@@ -1541,8 +1831,18 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       });
 
+      // Playbook drawer quick open from Live Signals Feed card
+      card.querySelectorAll('[data-open-playbook]').forEach((pbBtn) => {
+        pbBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const pbId = pbBtn.getAttribute('data-open-playbook');
+          const pbTf = pbBtn.getAttribute('data-pb-tf') || state.timeframe;
+          if (pbId) openPlaybookDrawer(pbId, pbTf);
+        });
+      });
+
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.sig-expand-btn') || e.target.closest('.sig-expanded-detail') || e.target.closest('[data-switch-tf]')) return;
+        if (e.target.closest('.sig-expand-btn') || e.target.closest('.sig-expanded-detail') || e.target.closest('[data-switch-tf]') || e.target.closest('[data-open-playbook]')) return;
         document.querySelectorAll('#signal-feed-list .sig-item').forEach((el) => el.classList.remove('sig-active'));
         card.classList.add('sig-active');
         state.signal = sig;
@@ -1625,6 +1925,7 @@ document.addEventListener('DOMContentLoaded', () => {
      ======================================================================== */
   function setFeedDirectionFilter(dir) {
     state.feedDirFilter = ['ALL', 'BUY', 'SELL'].includes(dir) ? dir : 'ALL';
+    if (state.feedDirFilter === 'ALL') state.feedStrategyFilter = null;
     document.querySelectorAll('#feed-dir-filters .filter-pill').forEach((btn) => {
       const active = btn.getAttribute('data-dir') === state.feedDirFilter;
       btn.classList.toggle('active', active);
@@ -2216,6 +2517,313 @@ document.addEventListener('DOMContentLoaded', () => {
     healthTickTimerId = setInterval(tick, 1000);
   }
 
+  function getPlaybookChecklistChecked(pbId, idx) {
+    return Boolean(state.playbookChecklistState?.[pbId]?.[idx]);
+  }
+
+  function countPlaybookChecklistDone(pb) {
+    const total = pb.preTradeChecklist?.length || 0;
+    let done = 0;
+    for (let i = 0; i < total; i += 1) {
+      if (getPlaybookChecklistChecked(pb.id, i)) done += 1;
+    }
+    return { done, total };
+  }
+
+  function renderDrawerCalibrationStats(pb, tf) {
+    const normTf = VALID_TFS.includes(String(tf || '').toUpperCase()) ? String(tf).toUpperCase() : (state.timeframe || DEFAULT_TF);
+    state.playbookCalTf = normTf;
+    const cal = pb.timeframeCalibration?.[normTf] || pb.timeframeCalibration?.[DEFAULT_TF];
+
+    document.querySelectorAll('#pb-drawer-tfs .pb-cal-tf-btn').forEach((btn) => {
+      const active = btn.getAttribute('data-cal-tf') === normTf;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
+    const setEl = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+    if (cal) {
+      setEl('pb-cal-bias', cal.htfBias);
+      setEl('pb-cal-sl', cal.typicalSlUsd);
+      setEl('pb-cal-hold', cal.holdWindow);
+      setEl('pb-cal-tp1', `1:${Number(cal.sampleTp1Multiple).toFixed(1)} (${formatPrice(cal.sampleSlDistance)} SL)`);
+    }
+  }
+
+  function renderDrawerChecklist(pb) {
+    const listEl = document.getElementById('pb-drawer-checklist');
+    const scoreEl = document.getElementById('pb-checklist-score');
+    const { done, total } = countPlaybookChecklistDone(pb);
+
+    if (scoreEl) {
+      scoreEl.textContent = `${done} / ${total} Ready`;
+      scoreEl.className = `badge-tag font-mono ${done === total && total > 0 ? 'calc-status-buy' : ''}`;
+    }
+
+    if (!listEl) return;
+    listEl.innerHTML = (pb.preTradeChecklist || []).map((item, idx) => {
+      const checked = getPlaybookChecklistChecked(pb.id, idx);
+      return `
+        <label class="pb-check-item ${checked ? 'is-checked' : ''}">
+          <input type="checkbox" class="pb-check-input" data-pb-id="${escapeHtml(pb.id)}" data-check-idx="${idx}" ${checked ? 'checked' : ''} />
+          <span>${escapeHtml(item)}</span>
+        </label>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.pb-check-input').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const idx = Number(inp.getAttribute('data-check-idx'));
+        if (!state.playbookChecklistState[pb.id]) state.playbookChecklistState[pb.id] = {};
+        state.playbookChecklistState[pb.id][idx] = inp.checked;
+        renderDrawerChecklist(pb);
+        renderGoldPlaybooks();
+      });
+    });
+  }
+
+  function openPlaybookDrawer(playbookId, tf = state.timeframe) {
+    const pb = getPlaybookById(playbookId);
+    const backdrop = document.getElementById('playbook-drawer-backdrop');
+    if (!pb || !backdrop) return;
+
+    state.activePlaybookId = pb.id;
+    const setEl = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+
+    const badgesEl = document.getElementById('pb-drawer-badges');
+    if (badgesEl) {
+      badgesEl.innerHTML = [
+        `<span class="pb-cat-pill pb-cat-${escapeHtml(pb.category.toLowerCase())}">${escapeHtml(pb.category.replace('_', ' '))}</span>`,
+        `<span class="pb-regime-pill">${escapeHtml(pb.regime.replace('_', ' '))}</span>`,
+        `<span class="pb-rr-pill font-mono">${escapeHtml(pb.targetRR)}</span>`,
+        `<span class="pb-profile-pill">${escapeHtml(pb.winRateProfile)}</span>`,
+      ].join('');
+    }
+
+    setEl('pb-drawer-title', pb.name);
+    setEl('pb-drawer-subtitle', pb.subtitle);
+    setEl('pb-drawer-edge', pb.edgeSummary);
+    setEl('pb-drawer-utc', pb.optimalSessionsUTC);
+    setEl('pb-drawer-est', pb.killzoneEST);
+    setEl('pb-drawer-avoid', pb.avoidConditions);
+    setEl('pb-drawer-entry', pb.entryTrigger);
+    setEl('pb-drawer-sl-rule', pb.stopLossRule);
+    setEl('pb-drawer-tp-rule', pb.takeProfitRule);
+    setEl('pb-drawer-invalidation', pb.invalidationRule);
+
+    const tfsEl = document.getElementById('pb-drawer-tfs');
+    if (tfsEl) {
+      tfsEl.innerHTML = VALID_TFS.map((t) => `<button type="button" class="strat-tf pb-cal-tf-btn" data-cal-tf="${t}">${t}</button>`).join('');
+      tfsEl.querySelectorAll('.pb-cal-tf-btn').forEach((btn) => {
+        btn.addEventListener('click', () => renderDrawerCalibrationStats(pb, btn.getAttribute('data-cal-tf')));
+      });
+    }
+    renderDrawerCalibrationStats(pb, tf);
+
+    const seqEl = document.getElementById('pb-drawer-sequence');
+    if (seqEl) {
+      seqEl.innerHTML = (pb.executionSequence || []).map((step) => `<li>${escapeHtml(step)}</li>`).join('');
+    }
+
+    renderDrawerChecklist(pb);
+
+    backdrop.style.display = 'flex';
+    backdrop.setAttribute('aria-hidden', 'false');
+    if (window.lucide) window.lucide.createIcons();
+  }
+
+  function closePlaybookDrawer() {
+    const backdrop = document.getElementById('playbook-drawer-backdrop');
+    if (!backdrop) return;
+    backdrop.style.display = 'none';
+    backdrop.setAttribute('aria-hidden', 'true');
+  }
+
+  function sendPlaybookToRiskCalc(playbookId, tf = state.timeframe) {
+    const pb = getPlaybookById(playbookId);
+    const normTf = VALID_TFS.includes(String(tf || '').toUpperCase()) ? String(tf).toUpperCase() : DEFAULT_TF;
+    const cal = pb.timeframeCalibration?.[normTf] || pb.timeframeCalibration?.[DEFAULT_TF];
+    closePlaybookDrawer();
+    switchTab('calculator', true);
+    if (typeof window.__manusLoadPlaybookCalc === 'function') {
+      window.__manusLoadPlaybookCalc({ playbook: pb, cal, tf: normTf });
+    }
+  }
+
+  function renderGoldPlaybooks() {
+    const tf = state.timeframe || DEFAULT_TF;
+    const mode = String(state.strategyFilter || 'ALL').toUpperCase();
+    const signalMatchCounts = {};
+    (state.allSignals || []).forEach((s) => {
+      const k = s.strategyKey || resolveGoldStrategyKey(s.strategy, s.createdAt);
+      signalMatchCounts[k] = (signalMatchCounts[k] || 0) + 1;
+    });
+
+    const filteredPlaybooks = mode === 'ALL' || mode === 'TF_MATCH'
+      ? GOLD_PLAYBOOKS
+      : GOLD_PLAYBOOKS.filter((pb) => pb.category === mode);
+
+    const gridEl = document.getElementById('strategy-lib-grid');
+    if (gridEl) {
+      gridEl.innerHTML = filteredPlaybooks.map((pb, idx) => {
+        const cal = pb.timeframeCalibration?.[tf] || pb.timeframeCalibration?.[DEFAULT_TF];
+        const { done, total } = countPlaybookChecklistDone(pb);
+        const matchCount = signalMatchCounts[pb.id] || 0;
+        const pillsHtml = (pb.badgeTags || []).slice(0, 3).map((tag) => `<span class="pb-tag-pill">${escapeHtml(tag)}</span>`).join('');
+        const tfBtnsHtml = VALID_TFS.map((t) => `<button type="button" class="strat-tf strat-tf-btn ${t === tf ? 'active' : ''}" data-tf="${t}" aria-pressed="${t === tf ? 'true' : 'false'}">${t}</button>`).join('');
+
+        return `
+          <article class="strategy-lib-card pb-card" data-playbook-id="${escapeHtml(pb.id)}" data-strat-cats="${escapeHtml(pb.category)}">
+            <div class="strat-header pb-card-head">
+              <div class="pb-index-badge font-mono">0${idx + 1}</div>
+              <div class="strat-title-group">
+                <div class="pb-top-meta">
+                  <span class="pb-cat-pill pb-cat-${escapeHtml(pb.category.toLowerCase())}">${escapeHtml(pb.category.replace('_', ' '))}</span>
+                  <span class="pb-regime-pill">${escapeHtml(pb.regime.replace('_', ' '))}</span>
+                  <span class="pb-profile-pill">${escapeHtml(pb.winRateProfile)}</span>
+                </div>
+                <div class="strat-name">${escapeHtml(pb.name)}</div>
+                <div class="strat-source">${escapeHtml(pb.subtitle)}</div>
+              </div>
+            </div>
+
+            <div class="pb-card-tags-row">
+              <div class="pb-tags-list">${pillsHtml}</div>
+              <span class="pb-rr-pill font-mono">RR ${escapeHtml(pb.targetRR)}</span>
+            </div>
+
+            <p class="pb-edge-line">${escapeHtml(pb.edgeSummary)}</p>
+
+            <div class="pb-card-cal-strip">
+              <div class="pb-cal-cell">
+                <span>${escapeHtml(tf)} Bias</span>
+                <strong>${escapeHtml(cal.htfBias)}</strong>
+              </div>
+              <div class="pb-cal-cell">
+                <span>Typical SL</span>
+                <strong class="font-mono text-ruby">${escapeHtml(cal.typicalSlUsd)}</strong>
+              </div>
+              <div class="pb-cal-cell">
+                <span>Hold Window</span>
+                <strong class="font-mono text-gold">${escapeHtml(cal.holdWindow)}</strong>
+              </div>
+              <div class="pb-cal-cell">
+                <span>Live Matches</span>
+                <strong class="font-mono ${matchCount > 0 ? 'text-emerald' : ''}">${matchCount} Setup${matchCount === 1 ? '' : 's'}</strong>
+              </div>
+            </div>
+
+            <div class="pb-card-session-row">
+              <span><strong>UTC:</strong> ${escapeHtml(pb.optimalSessionsUTC)}</span>
+              <span><strong>Gate:</strong> <em class="font-mono">${done}/${total} Checked</em></span>
+            </div>
+
+            <div class="strat-tf-tags pb-tf-switcher-row">${tfBtnsHtml}</div>
+
+            <div class="strat-card-footer">
+              <button type="button" class="btn btn-outline btn-xs pb-open-drawer-btn" data-playbook-id="${escapeHtml(pb.id)}">
+                <i data-lucide="list-checks"></i> Inspect &amp; Checklist
+              </button>
+              <div class="strat-card-actions">
+                <button type="button" class="btn btn-outline btn-xs strat-apply-term" data-playbook-id="${escapeHtml(pb.id)}" data-pref-tf="${escapeHtml(tf)}">Scan Signals</button>
+                <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-playbook-id="${escapeHtml(pb.id)}" data-pref-tf="${escapeHtml(tf)}">Size (${escapeHtml(formatPrice(cal.sampleSlDistance))} SL)</button>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      bindPlaybookContainerEvents(gridEl);
+    }
+
+    // Mirror all 6 Gold-Native Playbooks inside #blueprint?tf=M5 interactive matrix
+    const bpMatrixEl = document.getElementById('bp-strategy-matrix');
+    if (bpMatrixEl) {
+      bpMatrixEl.innerHTML = GOLD_PLAYBOOKS.map((pb, idx) => {
+        const cal = pb.timeframeCalibration?.[tf] || pb.timeframeCalibration?.[DEFAULT_TF];
+        const matchCount = signalMatchCounts[pb.id] || 0;
+        const { done, total } = countPlaybookChecklistDone(pb);
+        return `
+          <div class="bp-strat-chip bp-playbook-card" data-playbook-id="${escapeHtml(pb.id)}">
+            <div class="bp-chip-top">
+              <span class="bp-strat-title text-gold font-mono">0${idx + 1} • ${escapeHtml(pb.shortName)}</span>
+              <span class="pb-cat-pill pb-cat-${escapeHtml(pb.category.toLowerCase())}">${escapeHtml(pb.category.replace('_', ' '))}</span>
+            </div>
+            <span class="bp-strat-desc">${escapeHtml(pb.edgeSummary)}</span>
+            <div class="bp-chip-stats font-mono">
+              <span>${escapeHtml(tf)} SL: <strong>${escapeHtml(cal.typicalSlUsd)}</strong></span>
+              <span>RR: <strong>${escapeHtml(pb.targetRR)}</strong></span>
+              <span>Gate: <strong>${done}/${total}</strong></span>
+              <span>Signals: <strong>${matchCount}</strong></span>
+            </div>
+            <div class="bp-chip-actions">
+              <button type="button" class="btn btn-outline btn-xs pb-open-drawer-btn" data-playbook-id="${escapeHtml(pb.id)}">Playbook &amp; Checklist</button>
+              <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-playbook-id="${escapeHtml(pb.id)}" data-pref-tf="${escapeHtml(tf)}">Size SL</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      bindPlaybookContainerEvents(bpMatrixEl);
+    }
+
+    if (window.lucide) window.lucide.createIcons();
+  }
+
+  function bindPlaybookContainerEvents(rootEl) {
+    if (!rootEl) return;
+
+    rootEl.querySelectorAll('.strat-tf-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const tf = btn.getAttribute('data-tf');
+        if (tf) setTimeframe(tf, true, true);
+      });
+    });
+
+    rootEl.querySelectorAll('.pb-open-drawer-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pbId = btn.getAttribute('data-playbook-id');
+        if (pbId) openPlaybookDrawer(pbId, state.timeframe);
+      });
+    });
+
+    rootEl.querySelectorAll('.strat-apply-term').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pbId = btn.getAttribute('data-playbook-id') || null;
+        const prefTf = btn.getAttribute('data-pref-tf') || state.timeframe;
+        state.feedStrategyFilter = pbId;
+        switchTab('terminal', true);
+        if (prefTf !== state.timeframe) {
+          setTimeframe(prefTf, true, true);
+        } else {
+          renderSignalFeed();
+        }
+        setTimeout(() => {
+          const feedEl = document.getElementById('live-signals-section');
+          if (feedEl) feedEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      });
+    });
+
+    rootEl.querySelectorAll('.strat-send-calc').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pbId = btn.getAttribute('data-playbook-id');
+        const prefTf = btn.getAttribute('data-pref-tf') || state.timeframe;
+        if (pbId) sendPlaybookToRiskCalc(pbId, prefTf);
+      });
+    });
+  }
+
   function syncStrategiesAndBlueprintView() {
     const tf = state.timeframe || DEFAULT_TF;
     const setTxt = (id, txt) => {
@@ -2241,35 +2849,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const bpCalc = document.getElementById('btn-bp-open-calc');
     if (bpCalc) bpCalc.setAttribute('href', `#risk?tf=${tf}`);
 
-    document.querySelectorAll('#tab-strategies .strat-tf-btn').forEach((btn) => {
-      const active = btn.getAttribute('data-tf') === tf;
+    document.querySelectorAll('#strat-cat-filters [data-strat-filter]').forEach((btn) => {
+      const active = btn.getAttribute('data-strat-filter') === (state.strategyFilter || 'ALL');
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     });
 
-    applyStrategyFilter(state.strategyFilter || 'ALL');
+    renderGoldPlaybooks();
   }
 
   function applyStrategyFilter(filterMode = 'ALL') {
     const mode = String(filterMode || 'ALL').toUpperCase();
     state.strategyFilter = mode;
-    const tf = state.timeframe || DEFAULT_TF;
-
-    document.querySelectorAll('#strat-cat-filters [data-strat-filter]').forEach((btn) => {
-      const active = btn.getAttribute('data-strat-filter') === mode;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
-    });
-
-    const cards = document.querySelectorAll('#strategy-lib-grid .strategy-lib-card');
-    cards.forEach((card) => {
-      const cats = (card.getAttribute('data-strat-cats') || '').toUpperCase().split(/\s+/);
-      const tfs = (card.getAttribute('data-strat-tfs') || '').toUpperCase().split(/\s+/);
-      let visible = true;
-      if (mode === 'TF_MATCH') visible = tfs.includes(tf);
-      else if (mode !== 'ALL') visible = cats.includes(mode);
-      card.style.display = visible ? '' : 'none';
-    });
+    syncStrategiesAndBlueprintView();
   }
 
   function switchTab(rawTarget, updateUrl = true) {
@@ -2378,12 +2970,17 @@ document.addEventListener('DOMContentLoaded', () => {
     // Explicitly prefer valid hash ?tf=, otherwise fallback M5 (per spec)
     const targetTf = parsed.tfWasValid ? parsed.tf : DEFAULT_TF;
     const hashRoute = ROUTE_ALIASES[parsed.requestedRoute] ? parsed.requestedRoute : parsed.route;
-    const canonicalHash = `#${hashRoute}?tf=${targetTf}`;
+    const pbParam = parsed.params.get('playbook');
+    const canonicalHash = `#${hashRoute}?tf=${targetTf}${pbParam ? `&playbook=${encodeURIComponent(pbParam)}` : ''}`;
     if (window.location.hash !== canonicalHash) {
       history.replaceState(null, '', canonicalHash);
     }
     const shouldFetch = Boolean(fetchImmediately && targetTf !== prevTf);
     setTimeframe(targetTf, false, shouldFetch);
+
+    if (pbParam && GOLD_PLAYBOOKS.some((p) => p.id === pbParam)) {
+      openPlaybookDrawer(pbParam, targetTf);
+    }
   }
 
   function initNavigation() {
@@ -3251,6 +3848,36 @@ document.addEventListener('DOMContentLoaded', () => {
       populateCalculatorFromSource({ preferSignal: false, atrMult: atrMult || 1.5, rr, forceOverwrite: true });
       if (stratName) showNotification(`Loaded ${stratName} profile (1:${rr || 4} RR, ${atrMult || 1.5}× ATR)`);
     };
+    window.__manusLoadPlaybookCalc = ({ playbook, cal, tf } = {}) => {
+      if (!playbook || !cal) return;
+      const matchedSig = (state.allSignals || []).find((s) => s.strategyKey === playbook.id && s.timeframe === tf)
+        || (state.allSignals || []).find((s) => s.strategyKey === playbook.id);
+      const refEntry = Number(matchedSig?.entry || state.goldPrice || state.ohlcHistory?.[state.ohlcHistory.length - 1]?.close || 0);
+      const dir = matchedSig ? (matchedSig.direction === 'SELL' ? 'SELL' : 'BUY') : (state.calcDirection || 'BUY');
+
+      setCalcDirection(dir, { mirrorSl: false, recalc: false });
+
+      if (refEntry > 0) {
+        const slDist = Number(cal.sampleSlDistance || 5.0);
+        const tp1Mult = Number(cal.sampleTp1Multiple || 2.5);
+        const slPrice = dir === 'BUY' ? refEntry - slDist : refEntry + slDist;
+        const tp1Price = dir === 'BUY' ? refEntry + slDist * tp1Mult : refEntry - slDist * tp1Mult;
+
+        fields.entry.value = refEntry.toFixed(2);
+        fields.sl.value = slPrice.toFixed(2);
+        if (fields.tp1) fields.tp1.value = tp1Price.toFixed(2);
+        if (fields.tp2) fields.tp2.value = '';
+        if (fields.tp3) fields.tp3.value = '';
+        if (fields.atr && state.indicators?.atr14) fields.atr.value = Number(state.indicators.atr14).toFixed(2);
+        state.calcSeeded = true;
+        calc();
+        showNotification(`Loaded ${playbook.shortName} (${tf}): ${dir} @ ${formatPrice(refEntry)} • $${slDist.toFixed(2)} SL • 1:${tp1Mult} TP1`);
+      } else {
+        if (fields.atr && state.indicators?.atr14) fields.atr.value = Number(state.indicators.atr14).toFixed(2);
+        calc();
+        showNotification(`Waiting for live spot — enter Entry manually for ${playbook.shortName} ($${Number(cal.sampleSlDistance).toFixed(2)} SL model)`);
+      }
+    };
 
     buyBtn?.addEventListener('click', () => setCalcDirection('BUY', { mirrorSl: true, recalc: true }));
     sellBtn?.addEventListener('click', () => setCalcDirection('SELL', { mirrorSl: true, recalc: true }));
@@ -3330,37 +3957,38 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     });
 
-    document.querySelectorAll('#tab-strategies .strat-tf-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const tf = btn.getAttribute('data-tf');
-        if (tf) setTimeframe(tf, true, true);
-      });
+    const backdrop = document.getElementById('playbook-drawer-backdrop');
+    document.getElementById('btn-close-playbook-drawer')?.addEventListener('click', closePlaybookDrawer);
+    backdrop?.addEventListener('click', (e) => {
+      if (e.target === backdrop) closePlaybookDrawer();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && backdrop && backdrop.style.display === 'flex') {
+        closePlaybookDrawer();
+      }
     });
 
-    document.querySelectorAll('#tab-strategies .strat-apply-term').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const prefTf = btn.getAttribute('data-pref-tf') || state.timeframe;
-        switchTab('terminal', true);
-        if (prefTf !== state.timeframe) {
-          setTimeframe(prefTf, true, true);
-        }
-        setTimeout(() => {
-          const feedEl = document.getElementById('live-signals-section');
-          if (feedEl) feedEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 80);
-      });
+    document.getElementById('btn-drawer-scan-terminal')?.addEventListener('click', () => {
+      const pbId = state.activePlaybookId || GOLD_PLAYBOOKS[0].id;
+      const targetTf = state.playbookCalTf || state.timeframe;
+      state.feedStrategyFilter = pbId;
+      closePlaybookDrawer();
+      switchTab('terminal', true);
+      if (targetTf !== state.timeframe) {
+        setTimeframe(targetTf, true, true);
+      } else {
+        renderSignalFeed();
+      }
+      setTimeout(() => {
+        const feedEl = document.getElementById('live-signals-section');
+        if (feedEl) feedEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
     });
 
-    document.querySelectorAll('#tab-strategies .strat-send-calc').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const rr = parseInt(btn.getAttribute('data-rr') || '4', 10);
-        const atrMult = parseFloat(btn.getAttribute('data-atr-mult') || '1.5');
-        const stratName = btn.getAttribute('data-strat-name') || 'Strategy Preset';
-        switchTab('calculator', true);
-        if (typeof window.__manusLoadCalcProfile === 'function') {
-          window.__manusLoadCalcProfile({ rr, atrMult, stratName });
-        }
-      });
+    document.getElementById('btn-drawer-send-calc')?.addEventListener('click', () => {
+      const pbId = state.activePlaybookId || GOLD_PLAYBOOKS[0].id;
+      const targetTf = state.playbookCalTf || state.timeframe;
+      sendPlaybookToRiskCalc(pbId, targetTf);
     });
 
     syncStrategiesAndBlueprintView();
@@ -3529,7 +4157,7 @@ document.addEventListener('DOMContentLoaded', () => {
         renderUserDrawingsOnChart();
       }
     } catch (err) {
-      console.warn('[MANUS MAX] loadDrawingsFromBackend deferred:', err.message);
+      console.warn('[Gold USD] loadDrawingsFromBackend deferred:', err.message);
     }
   }
 
@@ -3701,7 +4329,7 @@ document.addEventListener('DOMContentLoaded', () => {
     ]);
 
     restartPollingTimers();
-    console.log('[MANUS MAX AI 6.0] Booted with parseHashRoute(), AbortController polling, 2-col card grid, and TV enlarge.');
+    console.log('[Gold USD] Booted with 6 GoldPlaybooks, parseHashUrl(), calculateXauRisk(), AbortController polling, and TV enlarge.');
   }
 
   boot();
