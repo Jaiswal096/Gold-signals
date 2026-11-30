@@ -16,7 +16,7 @@ const CORS_HEADERS = {
   'Cache-Control': 'no-cache, no-store, must-revalidate',
 };
 
-const STALE_MS = 4 * 60 * 1000;
+const STALE_MS = 35 * 1000;
 
 function formatSignalForClient(row) {
   const ind = row.indicators_json || row.indicators || {};
@@ -53,10 +53,10 @@ export default async (req) => {
 
   try {
     const url = new URL(req.url);
-    const tf = normalizeTimeframe(url.searchParams.get('tf') || 'M15');
+    const tf = normalizeTimeframe(url.searchParams.get('tf') || 'M5');
     const forceScan = url.searchParams.get('refresh') === '1';
 
-    const primaryBundle = await getOhlcvForTimeframe(tf, { limit: 200 });
+    const primaryBundle = await getOhlcvForTimeframe(tf, { limit: 200, forceRefresh: forceScan });
     const sb = getSupabaseConfig();
 
     let liveRows = [];
@@ -66,14 +66,15 @@ export default async (req) => {
 
     if (sb.configured && !forceScan) {
       const dbRes = await querySignals(
-        'source=eq.SMC_ENGINE&status=in.(LIVE,FUTURE_SETUP)&order=opened_at.desc&limit=25'
+        'source=eq.SMC_ENGINE&status=in.(LIVE,FUTURE_SETUP)&order=opened_at.desc&limit=35'
       );
       if (dbRes.ok && Array.isArray(dbRes.data) && dbRes.data.length > 0) {
         const futureDb = dbRes.data.filter((r) => r.status === 'FUTURE_SETUP');
+        const hasRequestedTf = dbRes.data.some((r) => r.timeframe === tf);
         const newestMs = futureDb.length > 0
           ? Math.max(...futureDb.map((r) => new Date(r.updated_at || r.opened_at).getTime()))
           : 0;
-        if (newestMs > 0 && Date.now() - newestMs < STALE_MS) {
+        if (hasRequestedTf && newestMs > 0 && Date.now() - newestMs < STALE_MS) {
           liveRows = dbRes.data.filter((r) => r.status === 'LIVE');
           futureRows = futureDb;
         }
@@ -81,8 +82,10 @@ export default async (req) => {
     }
 
     if (liveRows.length === 0 && futureRows.length === 0) {
-      const multiTf = await fetchMultiTfOhlcv(['M5', 'M15', 'H1', 'H4']);
-      if (!multiTf[tf]) multiTf[tf] = primaryBundle;
+      const scanTfs = Array.from(new Set(['M5', 'M15', 'H1', 'H4', tf]));
+      const otherTfs = scanTfs.filter((item) => item !== tf);
+      const multiTf = otherTfs.length > 0 ? await fetchMultiTfOhlcv(otherTfs) : {};
+      multiTf[tf] = primaryBundle;
 
       const scan = scanMultiTimeframe(multiTf, primaryBundle.macro, tf);
       summaries = scan.summaries;
@@ -101,11 +104,17 @@ export default async (req) => {
       summaries[tf] = tfAnalysis.summary;
     }
 
-    const liveFormatted = liveRows.map((r) => {
-      const f = formatSignalForClient(r);
-      f.distance_pips = Number((Math.abs(f.entry_price - primaryBundle.spot) * 10).toFixed(1));
-      return f;
-    });
+    const liveFormatted = liveRows
+      .map((r) => {
+        const f = formatSignalForClient(r);
+        f.distance_pips = Number((Math.abs(f.entry_price - primaryBundle.spot) * 10).toFixed(1));
+        return f;
+      })
+      .sort((a, b) => {
+        if (a.timeframe === tf && b.timeframe !== tf) return -1;
+        if (b.timeframe === tf && a.timeframe !== tf) return 1;
+        return (b.confidence || 0) - (a.confidence || 0);
+      });
 
     const futureFormatted = futureRows
       .map((r) => {
@@ -113,9 +122,13 @@ export default async (req) => {
         f.distance_pips = Number((Math.abs(f.entry_price - primaryBundle.spot) * 10).toFixed(1));
         return f;
       })
-      .sort((a, b) => a.distance_pips - b.distance_pips);
+      .sort((a, b) => {
+        if (a.timeframe === tf && b.timeframe !== tf) return -1;
+        if (b.timeframe === tf && a.timeframe !== tf) return 1;
+        return a.distance_pips - b.distance_pips;
+      });
 
-    const activeSummary = summaries[tf] || summaries.M15 || Object.values(summaries)[0] || {};
+    const activeSummary = summaries[tf] || summaries.M5 || summaries.M15 || Object.values(summaries)[0] || {};
 
     return Response.json(
       {

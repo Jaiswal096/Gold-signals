@@ -11,8 +11,10 @@
 import { getCachedOhlcv, setCachedOhlcv, getSupabaseConfig, recordMarketStatus } from './supabase.mjs';
 
 const TF_CONFIG = {
+  M1: { td: '1min', oanda: 'M1', yahooInterval: '1m', yahooRange: '5d', sec: 60 },
   M5: { td: '5min', oanda: 'M5', yahooInterval: '5m', yahooRange: '5d', sec: 300 },
   M15: { td: '15min', oanda: 'M15', yahooInterval: '15m', yahooRange: '1mo', sec: 900 },
+  M30: { td: '30min', oanda: 'M30', yahooInterval: '15m', yahooRange: '1mo', sec: 1800, aggregateFrom15m: true },
   H1: { td: '1h', oanda: 'H1', yahooInterval: '60m', yahooRange: '1mo', sec: 3600 },
   H4: { td: '4h', oanda: 'H4', yahooInterval: '60m', yahooRange: '3mo', sec: 14400, aggregateFrom1h: true },
   D1: { td: '1day', oanda: 'D', yahooInterval: '1d', yahooRange: '2y', sec: 86400 },
@@ -25,8 +27,8 @@ const _memCache = new Map();
 let _macroCache = { data: null, fetchedAt: 0 };
 
 export function normalizeTimeframe(tf) {
-  const key = String(tf || 'M15').trim().toUpperCase();
-  return TF_CONFIG[key] ? key : 'M15';
+  const key = String(tf || 'M5').trim().toUpperCase();
+  return TF_CONFIG[key] ? key : 'M5';
 }
 
 function sanitizeCandles(rawCandles, limit = 200) {
@@ -295,7 +297,7 @@ async function fetchSpotAlignedFallbackCandles(tf, limit = 200) {
     }
   }
 
-  if (cfg.aggregateFrom1h) {
+  if (cfg.aggregateFrom1h || cfg.aggregateFrom15m) {
     rawCandles = aggregateCandles(rawCandles, cfg.sec);
   }
 

@@ -125,7 +125,325 @@
     <!-- ================================================================ -->
     <section class="tab-content active" id="tab-terminal">
 
-      <!-- HERO SIGNAL CARD -->
+      <!-- 1. STICKY COMPACT CONTROL BAR (height: 56px) -->
+      <div class="terminal-control-bar" id="terminal-control-bar">
+        <div class="tcb-left">
+          <div class="tcb-price-badge">
+            <span class="tcb-pair">XAU/USD</span>
+            <span class="tcb-spot font-mono tabular-nums" id="tcb-live-price">—</span>
+            <span class="tcb-chg font-mono tabular-nums" id="tcb-live-change">Syncing...</span>
+          </div>
+          <span class="tcb-session-badge session-asian" id="tcb-session-badge" title="Current FX Market Session (UTC)">ASIAN</span>
+        </div>
+
+        <div class="tcb-center" role="group" aria-label="Timeframe Switcher">
+          <div class="tcb-tf-switcher" id="sticky-tf-switcher">
+            <button type="button" class="tf-pill" data-tf="M1">M1</button>
+            <button type="button" class="tf-pill active" data-tf="M5">M5</button>
+            <button type="button" class="tf-pill" data-tf="M15">M15</button>
+            <button type="button" class="tf-pill" data-tf="M30">M30</button>
+            <button type="button" class="tf-pill" data-tf="H1">H1</button>
+            <button type="button" class="tf-pill" data-tf="H4">H4</button>
+          </div>
+        </div>
+
+        <div class="tcb-right">
+          <div class="feed-health-badge health-loading" id="feed-health-badge" aria-live="polite">
+            <span class="pulse-dot" id="feed-health-dot"></span>
+            <span class="font-mono" id="feed-health-text">LOADING...</span>
+          </div>
+          <button type="button" class="btn-icon tcb-refresh-btn" id="btn-manual-refresh" title="Refresh Live Signals &amp; Price" aria-label="Refresh Live Signals">
+            <i data-lucide="refresh-cw"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. PRIMARY SECTION (ABOVE CHART): LIVE SIGNALS FEED (SMC • Price Action • EMA 9/15) -->
+      <section class="glass-card signals-feed-section" id="live-signals-section">
+        <div class="signals-header-bar">
+          <div class="signals-title-group">
+            <div class="signals-title-row">
+              <i data-lucide="activity" class="text-emerald"></i>
+              <h2 class="signals-feed-title">Live Signals Feed</h2>
+              <span class="tf-sync-pill font-mono" id="feed-tf-indicator">M5</span>
+              <div class="tv-live-badge feed-header-live-pill" id="signal-feed-badge" style="margin-left:4px;">
+                <span class="pulse-dot" id="signal-feed-dot"></span>
+                <span id="signal-feed-status-badge">SYNCING</span>
+              </div>
+            </div>
+            <div class="strategy-badge-strip" aria-label="Signal Strategies">
+              <span class="strategy-pill">SMC</span>
+              <span class="strategy-dot">•</span>
+              <span class="strategy-pill">Price Action</span>
+              <span class="strategy-dot">•</span>
+              <span class="strategy-pill">EMA 9/15</span>
+            </div>
+          </div>
+
+          <div class="signals-controls-right">
+            <div class="dir-filter-group" id="feed-dir-filters" role="group" aria-label="Direction Filter">
+              <button type="button" class="filter-pill active" data-dir="ALL">All</button>
+              <button type="button" class="filter-pill filter-buy" data-dir="BUY">BUY</button>
+              <button type="button" class="filter-pill filter-sell" data-dir="SELL">SELL</button>
+            </div>
+
+            <button type="button" class="status-toggle-pill" id="btn-filter-active-only" aria-pressed="false" title="Show strictly LIVE triggered setups only">
+              <span class="toggle-dot"></span>
+              <span>Active Only</span>
+            </button>
+
+            <button type="button" class="tf-scope-pill" id="btn-filter-tf-scope" aria-pressed="false" title="Toggle between active timeframe and all scanned timeframes">
+              <span id="feed-tf-scope-label">TF: M5</span>
+            </button>
+
+            <button type="button" class="demo-mode-pill" id="btn-demo-mode-toggle" aria-pressed="false" title="Preview card grid with labeled offline sample setups">
+              Demo Mode
+            </button>
+
+            <span class="signals-count-badge font-mono" id="signals-count-badge">0 Active Setups</span>
+          </div>
+        </div>
+
+        <!-- Explicit Stale / Error / Demo Mode Banner -->
+        <div id="feed-state-banner" class="feed-state-banner" style="display:none;"></div>
+
+        <!-- Strict 2-Column Rectangular Card Grid -->
+        <div class="signals-grid" id="signal-feed-list">
+          <!-- Populated strictly from /api/signals/live (4 skeletons during LOADING) -->
+        </div>
+      </section>
+
+      <!-- 3. SECONDARY SECTION: TRADINGVIEW XAU/USD CHART PANEL -->
+      <div class="glass-card tradingview-chart-card" id="tradingview-chart-section">
+        <div class="card-header tv-card-header">
+          <div class="chart-title">
+            <i data-lucide="candlestick-chart" class="text-gold"></i>
+            <span>XAU/USD Reference Chart</span>
+            <span class="chart-sub">Read-Only Visual Pane • TradingView • OANDA:XAUUSD</span>
+          </div>
+          <div class="tv-header-actions">
+            <div class="tv-tf-pills" id="tv-fullscreen-tf-pills" aria-label="Chart Timeframe">
+              <button type="button" class="btn-tf-sm" data-tf="M1">M1</button>
+              <button type="button" class="btn-tf-sm active" data-tf="M5">M5</button>
+              <button type="button" class="btn-tf-sm" data-tf="M15">M15</button>
+              <button type="button" class="btn-tf-sm" data-tf="M30">M30</button>
+              <button type="button" class="btn-tf-sm" data-tf="H1">H1</button>
+              <button type="button" class="btn-tf-sm" data-tf="H4">H4</button>
+            </div>
+            <div class="tv-live-badge">
+              <span class="pulse-dot"></span>
+              <span>VISUAL ONLY</span>
+              <span class="badge-tag" id="tv-active-tf" style="margin-left:6px;font-size:10px;padding:2px 7px;">M5</span>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm tv-enlarge-btn" id="btn-tv-enlarge" aria-expanded="false" title="Enlarge Chart to Full Size (Esc to exit)">
+              <i data-lucide="maximize-2"></i>
+              <span id="btn-tv-enlarge-label">Enlarge</span>
+            </button>
+          </div>
+        </div>
+        <div class="tradingview-widget-wrapper" id="tradingview-widget-container">
+          <div id="tradingview_chart_embed" class="tv-embed-box"></div>
+          <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
+          <script type="text/javascript">
+            // TradingView is strictly a read-only visual chart pane; signal engine reads /api/spot OHLCV.
+            window._tvIntervalMap = { M1: '1', M5: '5', M15: '15', M30: '30', H1: '60', H4: '240', D1: 'D' };
+            window._currentTVInterval = null;
+
+            function createTVWidget(interval) {
+              var container = document.getElementById('tradingview_chart_embed');
+              if (!container) return;
+              if (typeof TradingView === 'undefined') {
+                container.innerHTML = '<div class="tv-fallback-notice"><p>TradingView chart script could not be loaded (network or blocker). Use Lightweight Charts SMC Overlay below or open <a href="https://www.tradingview.com/chart/?symbol=OANDA%3AXAUUSD" target="_blank" rel="noopener noreferrer">OANDA:XAUUSD on TradingView</a>.</p></div>';
+                return;
+              }
+              container.innerHTML = '';
+              try {
+                window._currentTVInterval = interval || '5';
+                window._tvWidgetRef = new TradingView.widget({
+                  autosize: true,
+                  symbol: 'OANDA:XAUUSD',
+                  interval: window._currentTVInterval,
+                  timezone: 'Etc/UTC',
+                  theme: 'dark',
+                  style: '1',
+                  locale: 'en',
+                  toolbar_bg: '#090d16',
+                  enable_publishing: false,
+                  allow_symbol_change: false,
+                  studies: ['MASimple@tv-basicstudies', 'BollingerBands@tv-basicstudies', 'RSI@tv-basicstudies'],
+                  container_id: 'tradingview_chart_embed',
+                  hide_side_toolbar: false,
+                  withdateranges: true,
+                  details: true,
+                  backgroundColor: 'rgba(9, 13, 22, 1)',
+                  gridColor: 'rgba(255, 255, 255, 0.04)'
+                });
+              } catch (e) {
+                console.warn('[TV Widget]', e);
+              }
+            }
+
+            window.updateTVInterval = function (tf, force) {
+              var norm = String(tf || 'M5').trim().toUpperCase();
+              var resolvedTf = window._tvIntervalMap[norm] ? norm : 'M5';
+              var iv = window._tvIntervalMap[resolvedTf] || '5';
+              var badge = document.getElementById('tv-active-tf');
+              if (badge) badge.textContent = resolvedTf;
+              if (!force && window._currentTVInterval === iv && document.querySelector('#tradingview_chart_embed iframe')) {
+                return;
+              }
+              createTVWidget(iv);
+            };
+
+            function getInitialTVTf() {
+              try {
+                var hash = window.location.hash || '';
+                var qIdx = hash.indexOf('?');
+                var q = qIdx >= 0 ? hash.slice(qIdx + 1) : window.location.search.slice(1);
+                var tf = (new URLSearchParams(q).get('tf') || '').trim().toUpperCase();
+                if (tf && window._tvIntervalMap[tf]) return tf;
+              } catch (_) {}
+              return 'M5';
+            }
+
+            if (document.readyState === 'loading') {
+              document.addEventListener('DOMContentLoaded', function () {
+                window.updateTVInterval(getInitialTVTf(), true);
+              });
+            } else {
+              window.updateTVInterval(getInitialTVTf(), true);
+            }
+          </script>
+        </div>
+
+        <!-- MARKED LEVELS & DRAWINGS BAR (Auto-synced via IP with Supabase - Last 48 Hours) -->
+        <div class="marked-levels-panel" id="user-drawings-panel">
+          <div class="marked-levels-header">
+            <div class="marked-levels-title">
+              <i data-lucide="layers" class="text-gold"></i>
+              <span>Marked Levels &amp; Drawings</span>
+              <span class="badge-tag" id="drawings-ip-badge">Auto-detected via Device IP • 48h Retention</span>
+            </div>
+            <div class="marked-levels-actions">
+              <button class="btn btn-outline btn-xs" id="btn-quick-support" title="Mark Support at Current Price">
+                <i data-lucide="plus-circle" class="text-emerald"></i> + Support (<span
+                  class="live-price-ref">$—</span>)
+              </button>
+              <button class="btn btn-outline btn-xs" id="btn-quick-resistance" title="Mark Resistance at Current Price">
+                <i data-lucide="plus-circle" class="text-ruby"></i> + Resistance (<span
+                  class="live-price-ref">$—</span>)
+              </button>
+            </div>
+          </div>
+
+          <div class="marked-levels-form">
+            <div class="form-row-inline">
+              <div class="input-inline-group">
+                <label for="input-draw-price">Price ($):</label>
+                <input type="number" id="input-draw-price" step="0.1" placeholder="e.g. 3785.50" class="input-sm" />
+              </div>
+              <div class="input-inline-group">
+                <label for="select-draw-type">Type:</label>
+                <select id="select-draw-type" class="select-sm">
+                  <option value="support">Support Level</option>
+                  <option value="resistance">Resistance Level</option>
+                  <option value="order_block">Order Block Zone</option>
+                  <option value="fvg">FVG / Imbalance</option>
+                  <option value="target">Target / Take Profit</option>
+                  <option value="key_level">Key S/R Level</option>
+                </select>
+              </div>
+              <div class="input-inline-group">
+                <label for="input-draw-label">Label (optional):</label>
+                <input type="text" id="input-draw-label" placeholder="e.g. H4 Demand / Liquidity" class="input-sm" />
+              </div>
+              <button class="btn btn-gold btn-sm" id="btn-save-level">
+                <i data-lucide="bookmark-plus"></i> Save to Chart
+              </button>
+            </div>
+          </div>
+
+          <div class="marked-levels-chips-container" id="marked-levels-list">
+            <div class="empty-levels-msg" style="color:var(--text-dim);font-size:11px;padding:8px 0;">
+              No custom levels marked in the last 48 hours. Add a level above or click "+ Support / Resistance" to
+              persist it to your device IP.
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. TERTIARY SECTION (BELOW CHART): HISTORICAL / PAST SIGNALS LOG -->
+      <div class="section-divider history-section-divider" id="historical-signals-divider">
+        <i data-lucide="history"></i> HISTORICAL / PAST SIGNALS LOG (COMPLETED &amp; EXPIRED LEDGER)
+      </div>
+      <div class="glass-card history-card" id="historical-signals-section">
+        <div class="card-header">
+          <div class="chart-title">
+            <i data-lucide="history" class="text-gold"></i>
+            <span>Historical / Past Signals Log</span>
+            <span class="chart-sub" id="history-source-badge">Source: SMC_ENGINE (/api/signals/history)</span>
+          </div>
+          <div class="history-stats-bar">
+            <div class="history-stat-item">
+              <span class="history-stat-lbl">Win Rate</span>
+              <span class="history-stat-val text-emerald" id="perf-winrate">—</span>
+            </div>
+            <div class="history-stat-item">
+              <span class="history-stat-lbl">Avg R:R</span>
+              <span class="history-stat-val text-gold" id="perf-avgr">—</span>
+            </div>
+            <div class="history-stat-item">
+              <span class="history-stat-lbl">Total Gain</span>
+              <span class="history-stat-val text-emerald" id="perf-gain">—</span>
+            </div>
+            <div class="history-stat-item">
+              <span class="history-stat-lbl">Signals / Day</span>
+              <span class="history-stat-val text-gold" id="perf-sigday">—</span>
+            </div>
+            <div class="history-stat-item">
+              <span class="history-stat-lbl">Max Drawdown</span>
+              <span class="history-stat-val text-ruby" id="perf-dd">—</span>
+            </div>
+            <div class="history-stat-item">
+              <span class="history-stat-lbl">Sharpe Ratio</span>
+              <span class="history-stat-val text-purple" id="perf-sharpe">—</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="history-status-banner" style="display:none;margin-bottom:12px;"></div>
+
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Signal ID</th>
+                <th>Open<br><span class="th-sub">YYYY-MM-DD HH:MM UTC</span></th>
+                <th>Close<br><span class="th-sub">YYYY-MM-DD HH:MM UTC</span></th>
+                <th>Dir</th>
+                <th>Strategy / TF</th>
+                <th>Entry</th>
+                <th>SL</th>
+                <th>TP2</th>
+                <th class="rr-col">R:R</th>
+                <th>Pips</th>
+                <th>Conf.</th>
+                <th>News</th>
+                <th>Status</th>
+                <th>Detail</th>
+              </tr>
+            </thead>
+            <tbody id="history-table-body">
+              <!-- JS Populated strictly from /api/signals/history?source=AUTO -->
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 5. SELECTED SETUP INSPECTOR, SMC OVERLAY & DIAGNOSTICS -->
+      <div class="section-divider"><i data-lucide="cpu"></i> SELECTED SETUP INSPECTOR &amp; INSTITUTIONAL DIAGNOSTICS</div>
+
+      <!-- HERO SELECTED SIGNAL INSPECTOR CARD -->
       <div class="signal-hero-grid">
         <div class="glass-card main-signal-card">
           <div class="card-header">
@@ -134,7 +452,7 @@
               <span id="hero-signal-label">SYNCING LIVE SIGNAL ENGINE...</span>
             </div>
             <div class="signal-timeframe">
-              <span class="tf-badge active" id="hero-tf1">M15</span>
+              <span class="tf-badge active" id="hero-tf1">M5</span>
               <span class="tf-badge" id="hero-tf2">H1</span>
               <span class="tf-confluence" id="hero-confluence-label"><i data-lucide="shield-check"></i> Multi-Timeframe Confluence</span>
             </div>
@@ -180,7 +498,6 @@
               </div>
             </div>
 
-            <!-- AI CONFIDENCE SCORE GAUGE + BREAKDOWN -->
             <div class="confidence-box">
               <div class="gauge-ring-container">
                 <svg class="gauge-svg" viewBox="0 0 120 120">
@@ -196,7 +513,6 @@
               <div class="confidence-details">
                 <span class="confidence-tag tag-high"><i data-lucide="shield-alert"></i> ALGORITHMIC CONFIDENCE (Heuristic)</span>
                 <p class="confidence-desc" id="hero-reason">Fetching multi-timeframe OHLCV candles from /api/signals/live...</p>
-                <!-- 3-Pillar Confidence Breakdown (v6.0: Inst 50% / Macro 30% / Tech 20%) -->
                 <div class="conf-breakdown-card">
                   <div class="conf-breakdown-title"><i data-lucide="bar-chart-3"></i> Confidence Breakdown (v6.0
                     Weights)</div>
@@ -238,235 +554,6 @@
         </div>
       </div>
 
-      <!-- SIGNAL EXECUTION ENGINE + KILLZONE PANEL -->
-      <div class="section-divider"><i data-lucide="zap"></i> LIVE SIGNAL EXECUTION ENGINE</div>
-      <div class="signal-engine-grid">
-
-        <!-- LIVE SIGNAL FEED -->
-        <div class="signal-feed-card">
-          <div class="card-header">
-            <div class="chart-title">
-              <i data-lucide="activity" class="text-emerald"></i>
-              <span>Live Signals Feed (SMC • Price Action • EMA 9/15)</span>
-              <span class="chart-sub">Multi-TF scan: M5 • M15 • H1 • H4</span>
-            </div>
-            <div class="tv-live-badge" id="signal-feed-badge"><span class="pulse-dot" id="signal-feed-dot"></span><span id="signal-feed-status-badge">SYNCING</span></div>
-          </div>
-          <div class="signal-feed-list" id="signal-feed-list">
-            <!-- JS Populated strictly from /api/signals/live -->
-          </div>
-        </div>
-
-        <!-- KILLZONE TIMER + PREDICTIVE SETUPS -->
-        <div class="killzone-panel">
-
-          <!-- Killzone Widget -->
-          <div class="killzone-card">
-            <div class="killzone-header">
-              <div class="killzone-title"><i data-lucide="clock-4"></i> Killzone Sessions (UTC)</div>
-              <span class="badge-tag">LIVE</span>
-            </div>
-            <div class="kz-sessions">
-              <div class="kz-session" id="kz-asia">
-                <div class="kz-session-head">
-                  <span class="kz-name kz-asia"><i data-lucide="circle-dot"></i> Asia Session</span>
-                  <span class="kz-time-range">00:00 – 08:00 UTC</span>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between;">
-                  <span class="kz-countdown-label">ACCUMULATION PHASE</span>
-                  <span class="kz-status-chip kz-chip-done" id="kz-asia-chip">CLOSED</span>
-                </div>
-              </div>
-              <div class="kz-session" id="kz-london">
-                <div class="kz-session-head">
-                  <span class="kz-name kz-london"><i data-lucide="circle-dot"></i> London Killzone</span>
-                  <span class="kz-time-range">08:00 – 11:00 UTC</span>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between;">
-                  <div>
-                    <div class="kz-countdown" id="kz-london-countdown">–</div>
-                    <div class="kz-countdown-label" id="kz-london-label">MANIPULATION / SWEEP</div>
-                  </div>
-                  <span class="kz-status-chip" id="kz-london-chip">–</span>
-                </div>
-              </div>
-              <div class="kz-session" id="kz-ny">
-                <div class="kz-session-head">
-                  <span class="kz-name kz-ny"><i data-lucide="circle-dot"></i> NY Killzone</span>
-                  <span class="kz-time-range">13:00 – 16:00 UTC</span>
-                </div>
-                <div style="display:flex;align-items:center;justify-content:space-between;">
-                  <div>
-                    <div class="kz-countdown" id="kz-ny-countdown">–</div>
-                    <div class="kz-countdown-label" id="kz-ny-label">DISTRIBUTION / TREND</div>
-                  </div>
-                  <span class="kz-status-chip" id="kz-ny-chip">–</span>
-                </div>
-              </div>
-            </div>
-            <!-- Time-to-Execution -->
-            <div class="tte-box" style="margin-top:12px;">
-              <div class="tte-icon"><i data-lucide="timer"></i></div>
-              <div class="tte-content">
-                <div class="tte-label">Est. Time-to-Execution</div>
-                <div class="tte-value" id="tte-display">Syncing session...</div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Predictive Setups -->
-          <div class="predictive-card">
-            <div class="card-header" style="margin-bottom:12px;padding-bottom:8px;">
-              <div class="chart-title" style="font-size:13px;">
-                <i data-lucide="eye" class="text-gold"></i>
-                <span>Future Setups (SMC • Price Action • EMA 9/15)</span>
-              </div>
-              <span class="badge-tag" id="future-setups-badge">SYNCING</span>
-            </div>
-            <div class="predictive-list" id="predictive-list">
-              <!-- JS Populated -->
-            </div>
-          </div>
-
-        </div>
-      </div>
-
-      <!-- LIVE TRADINGVIEW CHART -->
-      <div class="glass-card tradingview-chart-card" id="tradingview-chart-section">
-        <div class="card-header">
-          <div class="chart-title">
-            <i data-lucide="candlestick-chart" class="text-gold"></i>
-            <span>XAU/USD Reference Chart</span>
-            <span class="chart-sub">Read-Only Visual Pane • TradingView • OANDA:XAUUSD</span>
-          </div>
-          <div class="tv-live-badge">
-            <span class="pulse-dot"></span>
-            <span>VISUAL ONLY</span>
-            <span class="badge-tag" id="tv-active-tf" style="margin-left:6px;font-size:10px;padding:2px 7px;">M15</span>
-          </div>
-        </div>
-        <div class="tradingview-widget-wrapper" id="tradingview-widget-container">
-          <div id="tradingview_chart_embed" style="width:100%; height:520px;"></div>
-          <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
-          <script type="text/javascript">
-            // TradingView is strictly a read-only visual chart pane; signal engine reads /api/spot OHLCV.
-            window._tvIntervalMap = { M5: '5', M15: '15', H1: '60', H4: '240', D1: 'D' };
-
-            function createTVWidget(interval) {
-              var container = document.getElementById('tradingview_chart_embed');
-              if (!container || typeof TradingView === 'undefined') return;
-              container.innerHTML = '';
-              try {
-                window._tvWidgetRef = new TradingView.widget({
-                  autosize: true,
-                  symbol: 'OANDA:XAUUSD',
-                  interval: interval || '15',
-                  timezone: 'Etc/UTC',
-                  theme: 'dark',
-                  style: '1',
-                  locale: 'en',
-                  toolbar_bg: '#090d16',
-                  enable_publishing: false,
-                  allow_symbol_change: false,
-                  studies: ['MASimple@tv-basicstudies', 'BollingerBands@tv-basicstudies', 'RSI@tv-basicstudies'],
-                  container_id: 'tradingview_chart_embed',
-                  hide_side_toolbar: false,
-                  withdateranges: true,
-                  details: true,
-                  backgroundColor: 'rgba(9, 13, 22, 1)',
-                  gridColor: 'rgba(255, 255, 255, 0.04)'
-                });
-              } catch (e) {
-                console.warn('[TV Widget]', e);
-              }
-            }
-
-            window.updateTVInterval = function (tf) {
-              var iv = window._tvIntervalMap[tf] || '15';
-              createTVWidget(iv);
-              var badge = document.getElementById('tv-active-tf');
-              if (badge) badge.textContent = tf;
-            };
-
-            function getInitialTVTf() {
-              try {
-                var hash = window.location.hash || '';
-                var q = hash.split('?')[1] || window.location.search.slice(1);
-                var tf = new URLSearchParams(q).get('tf');
-                if (tf && window._tvIntervalMap[tf]) return tf;
-              } catch (_) {}
-              return 'M15';
-            }
-
-            if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', function () {
-                var tf = getInitialTVTf();
-                window.updateTVInterval(tf);
-              });
-            } else {
-              window.updateTVInterval(getInitialTVTf());
-            }
-          </script>
-        </div>
-
-        <!-- MARKED LEVELS & DRAWINGS BAR (Auto-synced via IP with Supabase - Last 48 Hours) -->
-        <div class="marked-levels-panel" id="user-drawings-panel">
-          <div class="marked-levels-header">
-            <div class="marked-levels-title">
-              <i data-lucide="layers" class="text-gold"></i>
-              <span>Marked Levels & Drawings</span>
-              <span class="badge-tag" id="drawings-ip-badge">Auto-detected via Device IP • 48h Retention</span>
-            </div>
-            <div class="marked-levels-actions">
-              <button class="btn btn-outline btn-xs" id="btn-quick-support" title="Mark Support at Current Price">
-                <i data-lucide="plus-circle" class="text-emerald"></i> + Support (<span
-                  class="live-price-ref">$—</span>)
-              </button>
-              <button class="btn btn-outline btn-xs" id="btn-quick-resistance" title="Mark Resistance at Current Price">
-                <i data-lucide="plus-circle" class="text-ruby"></i> + Resistance (<span
-                  class="live-price-ref">$—</span>)
-              </button>
-            </div>
-          </div>
-
-          <!-- Custom Level Input Row -->
-          <div class="marked-levels-form">
-            <div class="form-row-inline">
-              <div class="input-inline-group">
-                <label for="input-draw-price">Price ($):</label>
-                <input type="number" id="input-draw-price" step="0.1" placeholder="e.g. 3785.50" class="input-sm" />
-              </div>
-              <div class="input-inline-group">
-                <label for="select-draw-type">Type:</label>
-                <select id="select-draw-type" class="select-sm">
-                  <option value="support">Support Level</option>
-                  <option value="resistance">Resistance Level</option>
-                  <option value="order_block">Order Block Zone</option>
-                  <option value="fvg">FVG / Imbalance</option>
-                  <option value="target">Target / Take Profit</option>
-                  <option value="key_level">Key S/R Level</option>
-                </select>
-              </div>
-              <div class="input-inline-group">
-                <label for="input-draw-label">Label (optional):</label>
-                <input type="text" id="input-draw-label" placeholder="e.g. H4 Demand / Liquidity" class="input-sm" />
-              </div>
-              <button class="btn btn-gold btn-sm" id="btn-save-level">
-                <i data-lucide="bookmark-plus"></i> Save to Chart
-              </button>
-            </div>
-          </div>
-
-          <!-- Active Marked Levels Tag Pills / List -->
-          <div class="marked-levels-chips-container" id="marked-levels-list">
-            <div class="empty-levels-msg" style="color:var(--text-dim);font-size:11px;padding:8px 0;">
-              No custom levels marked in the last 48 hours. Add a level above or click "+ Support / Resistance" to
-              persist it to your device IP.
-            </div>
-          </div>
-        </div>
-      </div>
-
       <!-- AI CANVAS CHART (SMC Overlay) + DATA FEEDS -->
       <div class="chart-and-feeds-grid">
 
@@ -480,28 +567,26 @@
             </div>
             <div class="chart-controls">
               <div class="btn-group" id="chart-tf-buttons">
-                <button class="btn-tf" data-tf="M5">M5</button>
-                <button class="btn-tf" data-tf="M15">M15</button>
-                <button class="btn-tf active" data-tf="H1">H1</button>
-                <button class="btn-tf" data-tf="H4">H4</button>
-                <button class="btn-tf" data-tf="D1">D1</button>
+                <button type="button" class="btn-tf" data-tf="M1">M1</button>
+                <button type="button" class="btn-tf active" data-tf="M5">M5</button>
+                <button type="button" class="btn-tf" data-tf="M15">M15</button>
+                <button type="button" class="btn-tf" data-tf="M30">M30</button>
+                <button type="button" class="btn-tf" data-tf="H1">H1</button>
+                <button type="button" class="btn-tf" data-tf="H4">H4</button>
               </div>
               <button class="btn-icon" id="btn-toggle-overlay" title="Toggle Indicators"><i
                   data-lucide="eye"></i></button>
             </div>
           </div>
 
-          <!-- Lightweight Charts Container -->
           <div class="lw-chart-wrapper">
             <div id="lw-chart-container"></div>
-            <!-- SMC Legend Overlay -->
             <div class="smc-legend">
               <div class="smc-legend-item"><span class="smc-legend-chip smc-ob">OB</span> Order Block</div>
               <div class="smc-legend-item"><span class="smc-legend-chip smc-fvg">FVG</span> Fair Value Gap</div>
               <div class="smc-legend-item"><span class="smc-legend-chip smc-liq">Liq</span> Liquidity Pool</div>
               <div class="smc-legend-item"><span class="smc-legend-chip smc-ob-box">CHOCH</span> Char. of Char.</div>
             </div>
-            <!-- Standard Legend -->
             <div class="chart-overlay-legend">
               <span class="legend-item"><span class="legend-dot" style="background:#06b6d4;"></span> 9 EMA</span>
               <span class="legend-item"><span class="legend-dot" style="background:#a855f7;"></span> 15 EMA</span>
@@ -510,7 +595,6 @@
               <span class="legend-item"><span class="legend-dot dot-demand"></span> Demand</span>
             </div>
           </div>
-          <!-- Fallback canvas (hidden, kept for compatibility) -->
           <canvas id="goldChart" style="display:none;" width="850" height="420"></canvas>
         </div>
 
@@ -559,12 +643,82 @@
               <div class="feed-icon icon-alt"><i data-lucide="newspaper"></i></div>
               <div class="feed-content">
                 <div class="feed-head">
-                  <span class="feed-name">News & Sentiment NLP</span>
+                  <span class="feed-name">News &amp; Sentiment NLP</span>
                   <span class="feed-status text-ruby" id="feed-news-status">Syncing...</span>
                 </div>
                 <p class="feed-detail" id="feed-news-detail">Evaluating scheduled Red-Folder macro events and expected volatility...</p>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- KILLZONE SESSIONS + PREDICTIVE QUEUE + NEWS ENGINE -->
+      <div class="signal-engine-grid">
+        <!-- KILLZONE WIDGET -->
+        <div class="killzone-card">
+          <div class="killzone-header">
+            <div class="killzone-title"><i data-lucide="clock-4"></i> Killzone Sessions (UTC)</div>
+            <span class="badge-tag">LIVE</span>
+          </div>
+          <div class="kz-sessions">
+            <div class="kz-session" id="kz-asia">
+              <div class="kz-session-head">
+                <span class="kz-name kz-asia"><i data-lucide="circle-dot"></i> Asia Session</span>
+                <span class="kz-time-range">00:00 – 08:00 UTC</span>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <span class="kz-countdown-label">ACCUMULATION PHASE</span>
+                <span class="kz-status-chip kz-chip-done" id="kz-asia-chip">CLOSED</span>
+              </div>
+            </div>
+            <div class="kz-session" id="kz-london">
+              <div class="kz-session-head">
+                <span class="kz-name kz-london"><i data-lucide="circle-dot"></i> London Killzone</span>
+                <span class="kz-time-range">08:00 – 11:00 UTC</span>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <div>
+                  <div class="kz-countdown" id="kz-london-countdown">–</div>
+                  <div class="kz-countdown-label" id="kz-london-label">MANIPULATION / SWEEP</div>
+                </div>
+                <span class="kz-status-chip" id="kz-london-chip">–</span>
+              </div>
+            </div>
+            <div class="kz-session" id="kz-ny">
+              <div class="kz-session-head">
+                <span class="kz-name kz-ny"><i data-lucide="circle-dot"></i> NY Killzone</span>
+                <span class="kz-time-range">13:00 – 16:00 UTC</span>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;">
+                <div>
+                  <div class="kz-countdown" id="kz-ny-countdown">–</div>
+                  <div class="kz-countdown-label" id="kz-ny-label">DISTRIBUTION / TREND</div>
+                </div>
+                <span class="kz-status-chip" id="kz-ny-chip">–</span>
+              </div>
+            </div>
+          </div>
+          <div class="tte-box" style="margin-top:12px;">
+            <div class="tte-icon"><i data-lucide="timer"></i></div>
+            <div class="tte-content">
+              <div class="tte-label">Est. Time-to-Execution</div>
+              <div class="tte-value" id="tte-display">Syncing session...</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PREDICTIVE SETUPS QUEUE -->
+        <div class="predictive-card">
+          <div class="card-header" style="margin-bottom:12px;padding-bottom:8px;">
+            <div class="chart-title" style="font-size:13px;">
+              <i data-lucide="eye" class="text-gold"></i>
+              <span>Upcoming Zone Radar (OB • FVG • Liquidity)</span>
+            </div>
+            <span class="badge-tag" id="future-setups-badge">SYNCING</span>
+          </div>
+          <div class="predictive-list" id="predictive-list">
+            <!-- JS Populated -->
           </div>
         </div>
       </div>
@@ -625,71 +779,6 @@
               <span class="news-confidence-chip news-conf-high" id="news-conf-chip">—</span>
             </div>
           </div>
-        </div>
-      </div>
-
-      <!-- SIGNAL EXECUTION HISTORY LOG (BOT_PROVIDER ONLY) -->
-      <div class="glass-card history-card">
-        <div class="card-header">
-          <div class="chart-title">
-            <i data-lucide="history" class="text-gold"></i>
-            <span>MANUS MAX Signal History</span>
-            <span class="chart-sub" id="history-source-badge">Source: SMC_ENGINE (/api/signals/history)</span>
-          </div>
-          <div class="history-stats-bar">
-            <div class="history-stat-item">
-              <span class="history-stat-lbl">Win Rate</span>
-              <span class="history-stat-val text-emerald" id="perf-winrate">—</span>
-            </div>
-            <div class="history-stat-item">
-              <span class="history-stat-lbl">Avg R:R</span>
-              <span class="history-stat-val text-gold" id="perf-avgr">—</span>
-            </div>
-            <div class="history-stat-item">
-              <span class="history-stat-lbl">Total Gain</span>
-              <span class="history-stat-val text-emerald" id="perf-gain">—</span>
-            </div>
-            <div class="history-stat-item">
-              <span class="history-stat-lbl">Signals / Day</span>
-              <span class="history-stat-val text-gold" id="perf-sigday">—</span>
-            </div>
-            <div class="history-stat-item">
-              <span class="history-stat-lbl">Max Drawdown</span>
-              <span class="history-stat-val text-ruby" id="perf-dd">—</span>
-            </div>
-            <div class="history-stat-item">
-              <span class="history-stat-lbl">Sharpe Ratio</span>
-              <span class="history-stat-val text-purple" id="perf-sharpe">—</span>
-            </div>
-          </div>
-        </div>
-
-        <div id="history-status-banner" style="display:none;margin-bottom:12px;"></div>
-
-        <div class="table-responsive">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Signal ID</th>
-                <th>Open<br><span class="th-sub">YYYY-MM-DD HH:MM UTC</span></th>
-                <th>Close<br><span class="th-sub">YYYY-MM-DD HH:MM UTC</span></th>
-                <th>Dir</th>
-                <th>Strategy</th>
-                <th>Entry</th>
-                <th>SL</th>
-                <th>TP2</th>
-                <th class="rr-col">R:R</th>
-                <th>Pips</th>
-                <th>Conf.</th>
-                <th>News</th>
-                <th>Status</th>
-                <th>Detail</th>
-              </tr>
-            </thead>
-            <tbody id="history-table-body">
-              <!-- JS Populated strictly from /api/signals/history?source=BOT_PROVIDER -->
-            </tbody>
-          </table>
         </div>
       </div>
 

@@ -706,7 +706,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       updated_at: nowIso,
     });
 
-    if (futureSetups.length >= 3) break;
+    if (futureSetups.length >= 6) break;
   }
 
   return {
@@ -723,16 +723,17 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
 }
 
 /**
- * Scan M5, M15, H1, H4 OHLCV bundles into unified LIVE & FUTURE_SETUP payloads.
+ * Scan multi-timeframe OHLCV bundles into unified LIVE & FUTURE_SETUP payloads.
  */
-export function scanMultiTimeframe(ohlcvByTf, macroSnapshot = null, primaryTf = 'M15') {
+export function scanMultiTimeframe(ohlcvByTf, macroSnapshot = null, primaryTf = 'M5') {
   const nowIso = new Date().toISOString();
   const allLive = [];
   const allFuture = [];
   const summaries = {};
   let latestSpot = null;
 
-  for (const tf of ['M5', 'M15', 'H1', 'H4']) {
+  const scanOrder = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'];
+  for (const tf of scanOrder) {
     const bundle = ohlcvByTf[tf];
     if (!bundle || !Array.isArray(bundle.candles) || bundle.candles.length < 25) continue;
     if (latestSpot == null) latestSpot = bundle.spot;
@@ -742,20 +743,25 @@ export function scanMultiTimeframe(ohlcvByTf, macroSnapshot = null, primaryTf = 
     allFuture.push(...analysis.futureSetups);
   }
 
-  // Sort LIVE by timeframe priority / confidence desc, FUTURE_SETUP by closest distance
+  // Sort LIVE by requested primaryTf first then confidence desc
   allLive.sort((a, b) => {
     if (a.timeframe === primaryTf && b.timeframe !== primaryTf) return -1;
     if (b.timeframe === primaryTf && a.timeframe !== primaryTf) return 1;
     return b.confidence - a.confidence;
   });
 
-  allFuture.sort((a, b) => (a.distance_pips ?? 9999) - (b.distance_pips ?? 9999));
+  // Sort FUTURE_SETUP by requested primaryTf first then closest distance
+  allFuture.sort((a, b) => {
+    if (a.timeframe === primaryTf && b.timeframe !== primaryTf) return -1;
+    if (b.timeframe === primaryTf && a.timeframe !== primaryTf) return 1;
+    return (a.distance_pips ?? 9999) - (b.distance_pips ?? 9999);
+  });
 
   return {
     spot_price: latestSpot,
     updated_at: nowIso,
-    live_signals: allLive.slice(0, 6),
-    future_setups: allFuture.slice(0, 8),
+    live_signals: allLive.slice(0, 8),
+    future_setups: allFuture.slice(0, 12),
     summaries,
   };
 }

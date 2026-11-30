@@ -20,7 +20,7 @@ export default async (req) => {
 
   try {
     const url = new URL(req.url);
-    const tf = normalizeTimeframe(url.searchParams.get('tf') || url.searchParams.get('timeframe') || 'M15');
+    const tf = normalizeTimeframe(url.searchParams.get('tf') || url.searchParams.get('timeframe') || 'M5');
     const includeCandles = url.searchParams.get('include_candles') !== 'false';
     const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '200', 10) || 200, 50), 300);
     const forceRefresh = url.searchParams.get('refresh') === '1';

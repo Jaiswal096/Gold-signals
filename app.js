@@ -3,21 +3,41 @@
    Strictly binds to serverless endpoints:
      - GET /api/spot?tf=<tf>&include_candles=true
      - GET /api/signals/live?tf=<tf>
-     - GET /api/signals/history?source=BOT_PROVIDER
+     - GET /api/signals/history?source=AUTO
      - GET/POST/DELETE /api/drawings
-   Zero hardcoded demo trade arrays, zero fake stats, zero broken client-side
-   spot adapters, zero TradingView DOM scraping.
+   Zero silent fake/demo signals disguised as live data.
+   Hash-query routing (#terminal?tf=M5), AbortController-backed polling,
+   explicit feed state machine (LOADING / LIVE / STALE / ERROR + Demo Mode),
+   2-column rectangular feed grid, and TradingView Full-Size Enlarge support.
    ========================================================================== */
 
 document.addEventListener('DOMContentLoaded', () => {
   /* ========================================================================
      1. TOP-LEVEL STATE & CONFIGURATION (Initialized before any function call)
      ======================================================================== */
-  const VALID_TFS = ['M5', 'M15', 'H1', 'H4', 'D1'];
+  const TV_INTERVAL_MAP = {
+    M1: '1',
+    M5: '5',
+    M15: '15',
+    M30: '30',
+    H1: '60',
+    H4: '240',
+  };
+  const VALID_TFS = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4'];
+  const DEFAULT_TF = 'M5';
+  const POLL_INTERVAL_BY_TF = {
+    M1: 15_000,
+    M5: 30_000,
+    M15: 30_000,
+    M30: 30_000,
+    H1: 45_000,
+    H4: 60_000,
+  };
 
   const state = {
     currentTab: 'terminal',
-    timeframe: 'M15',
+    timeframe: DEFAULT_TF,
+    pollIntervalMs: POLL_INTERVAL_BY_TF[DEFAULT_TF],
     showIndicators: true,
     goldPrice: null,
     goldChangePts: null,
@@ -31,7 +51,16 @@ document.addEventListener('DOMContentLoaded', () => {
     liveSignals: [],
     futureSetups: [],
     allSignals: [],
-    signal: null, // currently selected signal for Hero Card & chart lines
+    signal: null,
+    feedState: 'LOADING', // 'LOADING' | 'LIVE' | 'STALE' | 'ERROR'
+    lastSignalsSyncAt: null,
+    lastSignalsError: null,
+    consecutiveSignalErrors: 0,
+    feedDirFilter: 'ALL', // 'ALL' | 'BUY' | 'SELL'
+    feedActiveOnly: false,
+    feedShowAllTfs: false,
+    demoMode: false,
+    tvEnlarged: false,
     botHistory: [],
     botMetrics: null,
     userDrawings: [],
@@ -48,19 +77,79 @@ document.addEventListener('DOMContentLoaded', () => {
   let spotPollTimerId = null;
   let signalsPollTimerId = null;
   let historyPollTimerId = null;
-  let freshnessTimerId = null;
+  let healthTickTimerId = null;
   let lastLivePayload = null;
+
+  let spotAbortCtrl = null;
+  let signalsAbortCtrl = null;
+  let historyAbortCtrl = null;
 
   const navTabs = document.querySelectorAll('.nav-tab');
   const tabContents = document.querySelectorAll('.tab-content');
   const livePriceEl = document.getElementById('live-gold-price');
   const liveChangeEl = document.getElementById('live-gold-change');
+  const tcbPriceEl = document.getElementById('tcb-live-price');
+  const tcbChangeEl = document.getElementById('tcb-live-change');
+  const tcbSessionEl = document.getElementById('tcb-session-badge');
   const liveCurrentEl = document.getElementById('sig-current-live');
   const historyBody = document.getElementById('history-table-body');
   const apiStatusText = document.getElementById('api-status-text');
 
   /* ========================================================================
-     2. UTILITIES & ERROR REPORTING
+     2. HASH-QUERY ROUTE PARSER & TIMEFRAME MAPPING
+     ======================================================================== */
+  /**
+   * Parses hash-based routes like `#terminal?tf=M5` cleanly even when
+   * `window.location.search` is empty.
+   */
+  function parseHashRoute(hashStr = window.location.hash, searchStr = window.location.search) {
+    const cleaned = String(hashStr || '').replace(/^#\/?/, '');
+    const qIdx = cleaned.indexOf('?');
+    const routeSegment = (qIdx >= 0 ? cleaned.slice(0, qIdx) : cleaned).trim().toLowerCase();
+    const hashQuery = qIdx >= 0 ? cleaned.slice(qIdx + 1) : '';
+    const params = new URLSearchParams(hashQuery);
+
+    if (!params.has('tf') && searchStr) {
+      const searchParams = new URLSearchParams(searchStr);
+      if (searchParams.has('tf')) params.set('tf', searchParams.get('tf'));
+      if (!routeSegment && searchParams.has('tab')) params.set('tab', searchParams.get('tab'));
+    }
+
+    const rawTf = (params.get('tf') || '').trim().toUpperCase();
+    const tfWasValid = VALID_TFS.includes(rawTf);
+    const tf = tfWasValid ? rawTf : DEFAULT_TF;
+
+    const rawRoute = routeSegment || (params.get('tab') || '').trim().toLowerCase() || 'terminal';
+    const route = document.getElementById(`tab-${rawRoute}`) ? rawRoute : 'terminal';
+
+    return {
+      route,
+      tf,
+      tfWasValid,
+      tvInterval: TV_INTERVAL_MAP[tf] || TV_INTERVAL_MAP[DEFAULT_TF],
+      params,
+    };
+  }
+
+  function computeUtcMarketSession(now = new Date()) {
+    const h = now.getUTCHours();
+    if (h >= 8 && h < 13) return { label: 'LONDON', cls: 'session-london' };
+    if (h >= 13 && h < 16) return { label: 'LDN-NY OVERLAP', cls: 'session-overlap' };
+    if (h >= 16 && h < 22) return { label: 'NEW YORK', cls: 'session-ny' };
+    return { label: 'ASIAN', cls: 'session-asian' };
+  }
+
+  function updateSessionBadge() {
+    if (!tcbSessionEl) return;
+    const sess = computeUtcMarketSession();
+    if (tcbSessionEl.textContent !== sess.label) {
+      tcbSessionEl.textContent = sess.label;
+    }
+    tcbSessionEl.className = `tcb-session-badge ${sess.cls}`;
+  }
+
+  /* ========================================================================
+     3. UTILITIES & ERROR REPORTING
      ======================================================================== */
   function escapeHtml(str) {
     return String(str ?? '')
@@ -92,51 +181,32 @@ document.addEventListener('DOMContentLoaded', () => {
       bar = document.createElement('div');
       bar.id = 'http-error-banner';
       bar.className = 'http-error-banner';
-      terminal.insertBefore(bar, terminal.firstChild);
+      const controlBar = document.getElementById('terminal-control-bar');
+      if (controlBar && controlBar.nextSibling) {
+        terminal.insertBefore(bar, controlBar.nextSibling);
+      } else {
+        terminal.insertBefore(bar, terminal.firstChild);
+      }
     }
     bar.style.display = 'flex';
     bar.innerHTML = `
       <span>⚠ <strong>[${escapeHtml(context)}]</strong> ${escapeHtml(message)}</span>
-      <button class="btn btn-outline btn-xs" id="btn-dismiss-http-err" style="padding:2px 8px;font-size:10px;">Dismiss</button>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-outline btn-xs" id="btn-retry-http-err" style="padding:2px 8px;font-size:10px;">Retry</button>
+        <button class="btn btn-outline btn-xs" id="btn-dismiss-http-err" style="padding:2px 8px;font-size:10px;">Dismiss</button>
+      </div>
     `;
-    const dismissBtn = document.getElementById('btn-dismiss-http-err');
-    if (dismissBtn) {
-      dismissBtn.onclick = () => { bar.style.display = 'none'; };
-    }
+    document.getElementById('btn-dismiss-http-err')?.addEventListener('click', () => {
+      bar.style.display = 'none';
+    });
+    document.getElementById('btn-retry-http-err')?.addEventListener('click', () => {
+      triggerFullRefresh();
+    });
   }
 
   function clearHttpErrorBanner() {
     const bar = document.getElementById('http-error-banner');
     if (bar) bar.style.display = 'none';
-  }
-
-  function injectDisclaimerBanner() {
-    const terminal = document.getElementById('tab-terminal');
-    if (!terminal || document.getElementById('edu-disclaimer-banner')) return;
-    const banner = document.createElement('div');
-    banner.id = 'edu-disclaimer-banner';
-    banner.style.cssText = `
-      background: rgba(245, 194, 66, 0.08);
-      border: 1px solid rgba(245, 194, 66, 0.35);
-      border-radius: 8px;
-      padding: 10px 16px;
-      margin-bottom: 16px;
-      font-size: 11px;
-      color: #f5c242;
-      font-weight: 600;
-      letter-spacing: 0.02em;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      box-shadow: 0 4px 16px rgba(0,0,0,0.25);
-    `;
-    banner.innerHTML = `
-      <span style="font-size: 16px;">⚠</span>
-      <span>
-        <strong>ALGORITHMIC QUANT ENGINE</strong> — Live &amp; Future Setups are computed server-side from real multi-timeframe OHLCV candles (M5/M15/H1/H4). Signal History below reflects external BOT_PROVIDER records only. Not financial advice.
-      </span>
-    `;
-    terminal.insertBefore(banner, terminal.firstChild);
   }
 
   function showNotification(message) {
@@ -166,12 +236,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     3. PERSISTENCE (User UI Preferences Only)
+     4. PERSISTENCE (User UI Preferences Only)
      ======================================================================== */
   function initPersistence() {
     try {
       const fingerprint = btoa(navigator.userAgent + screen.width + screen.height).slice(0, 16);
-      state.persistKey = `manus_max_v63_${fingerprint}`;
+      state.persistKey = `manus_max_v64_${fingerprint}`;
       const saved = localStorage.getItem(state.persistKey);
       if (saved) {
         const data = JSON.parse(saved);
@@ -197,107 +267,167 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     4. LIVE SPOT + OHLCV + MACRO ENGINE (/api/spot)
+     5. ABORT-CONTROLLED FETCH HELPER
+     ======================================================================== */
+  async function fetchJsonWithAbort(url, prevCtrl, timeoutMs = 12_000) {
+    if (prevCtrl) {
+      try { prevCtrl.abort('superseded'); } catch (_) {}
+    }
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timerId = setTimeout(() => {
+      timedOut = true;
+      try { ctrl.abort('timeout'); } catch (_) {}
+    }, timeoutMs);
+
+    try {
+      const res = await fetch(url, { signal: ctrl.signal });
+      clearTimeout(timerId);
+      const data = await res.json().catch(() => null);
+      return { ctrl, aborted: false, timedOut: false, res, data };
+    } catch (err) {
+      clearTimeout(timerId);
+      if (ctrl.signal.aborted && !timedOut) {
+        return { ctrl, aborted: true, timedOut: false, res: null, data: null };
+      }
+      const message = timedOut
+        ? `Request timed out (${Math.round(timeoutMs / 1000)}s)`
+        : (err?.message || 'Network or CORS request failure');
+      return { ctrl, aborted: false, timedOut, res: null, data: null, error: message };
+    }
+  }
+
+  /* ========================================================================
+     6. LIVE SPOT + OHLCV + MACRO ENGINE (/api/spot)
      ======================================================================== */
   async function fetchSpotAndCandles(tf = state.timeframe, { forceRefresh = false } = {}) {
-    const endpoint = `/api/spot?tf=${encodeURIComponent(tf)}&include_candles=true&limit=200${forceRefresh ? '&refresh=1' : ''}`;
-    try {
-      const res = await fetch(endpoint, { signal: AbortSignal.timeout(10000) });
-      const data = await res.json().catch(() => ({}));
+    const requestedTf = VALID_TFS.includes(tf) ? tf : DEFAULT_TF;
+    const endpoint = `/api/spot?tf=${encodeURIComponent(requestedTf)}&include_candles=true&limit=200${forceRefresh ? '&refresh=1' : ''}`;
 
-      if (!res.ok) {
-        const detail = data?.detail || data?.error || res.statusText || 'Unknown error';
-        setApiStatusError(`FEED ERROR ${res.status}`);
-        if (livePriceEl) livePriceEl.textContent = `ERR ${res.status}`;
-        if (liveChangeEl) {
-          liveChangeEl.textContent = detail;
-          liveChangeEl.className = 'ticker-change text-ruby';
-        }
-        showHttpErrorBanner(`/api/spot HTTP ${res.status}`, detail);
-        showChartErrorOverlay(`HTTP ${res.status}: ${detail}`);
-        return null;
-      }
+    const prev = spotAbortCtrl;
+    const result = await fetchJsonWithAbort(endpoint, prev, 12_000);
+    spotAbortCtrl = result.ctrl;
 
-      if (!data || typeof data.spot !== 'number' || !Array.isArray(data.candles)) {
-        throw new Error('Malformed /api/spot payload');
-      }
+    if (result.aborted) return null;
 
-      clearHttpErrorBanner();
-      hideChartOverlayMsg();
-
-      const prevPrice = state.goldPrice;
-      const tickDir = prevPrice !== null
-        ? (data.spot > prevPrice ? 'up' : data.spot < prevPrice ? 'down' : null)
-        : null;
-
-      state.goldPrice = data.spot;
-      state.goldChangePts = data.change ?? 0;
-      state.goldChangePct = data.changePercent ?? 0;
-      state.dataProvider = data.provider || 'Server OHLCV';
-      state.lastFetchTime = new Date();
-      state.ohlcHistory = data.candles;
-      if (data.macro) state.macro = data.macro;
-
-      updateTopTickerUI(tickDir);
-      updateMacroStreamUI();
-      updateChartCandlesAndEMAs(data.candles, tf, data.provider);
-      updateFreshnessTimer();
-
-      if (!state.calcSeeded) {
-        seedCalculatorFromMarket();
-      }
-
-      return data;
-    } catch (err) {
-      const msg = err.name === 'TimeoutError' ? 'Request timed out (10s)' : err.message;
+    if (result.error || !result.res) {
+      const msg = result.error || 'Spot feed unreachable';
       setApiStatusError('SPOT FEED UNREACHABLE');
-      if (livePriceEl) livePriceEl.textContent = 'FEED ERR';
-      if (liveChangeEl) {
-        liveChangeEl.textContent = msg;
-        liveChangeEl.className = 'ticker-change text-ruby';
-      }
+      updatePriceErrorUI('FEED ERR', msg);
       showHttpErrorBanner('/api/spot', msg);
       showChartErrorOverlay(msg);
       return null;
     }
+
+    const { res, data } = result;
+    if (!res.ok) {
+      const detail = data?.detail || data?.error || res.statusText || 'Unknown error';
+      setApiStatusError(`FEED ERROR ${res.status}`);
+      updatePriceErrorUI(`ERR ${res.status}`, detail);
+      showHttpErrorBanner(`/api/spot HTTP ${res.status}`, detail);
+      showChartErrorOverlay(`HTTP ${res.status}: ${detail}`);
+      return null;
+    }
+
+    if (!data || typeof data.spot !== 'number' || !Array.isArray(data.candles)) {
+      const msg = 'Malformed /api/spot payload';
+      setApiStatusError('PAYLOAD ERROR');
+      showHttpErrorBanner('/api/spot', msg);
+      showChartErrorOverlay(msg);
+      return null;
+    }
+
+    // Ignore stale timeframe payload if user switched while awaiting response
+    if (requestedTf !== state.timeframe) return null;
+
+    clearHttpErrorBanner();
+    hideChartOverlayMsg();
+
+    const prevPrice = state.goldPrice;
+    const tickDir = prevPrice !== null
+      ? (data.spot > prevPrice ? 'up' : data.spot < prevPrice ? 'down' : null)
+      : null;
+
+    state.goldPrice = data.spot;
+    state.goldChangePts = data.change ?? 0;
+    state.goldChangePct = data.changePercent ?? 0;
+    state.dataProvider = data.provider || 'Server OHLCV';
+    state.lastFetchTime = new Date();
+    state.ohlcHistory = data.candles;
+    if (data.macro) state.macro = data.macro;
+
+    updateTopTickerUI(tickDir);
+    updateMacroStreamUI();
+    updateChartCandlesAndEMAs(data.candles, requestedTf, data.provider);
+
+    if (!state.calcSeeded) {
+      seedCalculatorFromMarket();
+    }
+
+    return data;
+  }
+
+  function updatePriceErrorUI(codeLabel, detail) {
+    if (livePriceEl) livePriceEl.textContent = codeLabel;
+    if (tcbPriceEl) tcbPriceEl.textContent = codeLabel;
+    if (liveChangeEl) {
+      liveChangeEl.textContent = detail;
+      liveChangeEl.className = 'ticker-change text-ruby';
+    }
+    if (tcbChangeEl) {
+      tcbChangeEl.textContent = detail;
+      tcbChangeEl.className = 'tcb-chg font-mono tabular-nums text-ruby';
+    }
   }
 
   function setApiStatusLive(provider) {
-    if (!apiStatusText) return;
     const t = state.lastFetchTime ? state.lastFetchTime.toISOString().slice(11, 19) + ' UTC' : '';
-    apiStatusText.textContent = `LIVE • ${provider} • ${t}`;
-    apiStatusText.style.color = '#10b981';
+    if (apiStatusText) {
+      apiStatusText.textContent = `LIVE • ${provider} • ${t}`;
+      apiStatusText.style.color = '#10b981';
+    }
     const dot = document.getElementById('api-status-dot');
     if (dot) dot.style.backgroundColor = '#10b981';
   }
 
   function setApiStatusError(label) {
-    if (!apiStatusText) return;
-    apiStatusText.textContent = `⚠ ${label}`;
-    apiStatusText.style.color = '#ef4444';
+    if (apiStatusText) {
+      apiStatusText.textContent = `⚠ ${label}`;
+      apiStatusText.style.color = '#ef4444';
+    }
     const dot = document.getElementById('api-status-dot');
     if (dot) dot.style.backgroundColor = '#ef4444';
   }
 
   function updateTopTickerUI(tickDir) {
     const formatted = formatPrice(state.goldPrice);
-    if (livePriceEl) {
-      livePriceEl.textContent = formatted;
-      livePriceEl.classList.remove('tick-up', 'tick-down', 'price-flash');
-      void livePriceEl.offsetWidth;
-      if (tickDir === 'up') livePriceEl.classList.add('tick-up');
-      else if (tickDir === 'down') livePriceEl.classList.add('tick-down');
-      else livePriceEl.classList.add('price-flash');
-      setTimeout(() => livePriceEl.classList.remove('tick-up', 'tick-down', 'price-flash'), 380);
-    }
+    const pts = Number(state.goldChangePts || 0);
+    const pct = Number(state.goldChangePct || 0);
+    const isPos = pts >= 0;
+    const chgText = `${isPos ? '+' : ''}${pct.toFixed(2)}% (${isPos ? '+' : ''}${pts.toFixed(2)})`;
+
+    const flashTarget = (el) => {
+      if (!el) return;
+      el.textContent = formatted;
+      el.classList.remove('tick-up', 'tick-down', 'price-flash');
+      void el.offsetWidth;
+      if (tickDir === 'up') el.classList.add('tick-up');
+      else if (tickDir === 'down') el.classList.add('tick-down');
+      else el.classList.add('price-flash');
+      setTimeout(() => el.classList.remove('tick-up', 'tick-down', 'price-flash'), 380);
+    };
+
+    flashTarget(livePriceEl);
+    flashTarget(tcbPriceEl);
 
     if (liveCurrentEl) liveCurrentEl.textContent = formatted;
     if (liveChangeEl) {
-      const pts = Number(state.goldChangePts || 0);
-      const pct = Number(state.goldChangePct || 0);
-      const isPos = pts >= 0;
-      liveChangeEl.textContent = `${isPos ? '+' : ''}${pct.toFixed(2)}% (${isPos ? '+' : ''}${pts.toFixed(2)})`;
+      liveChangeEl.textContent = chgText;
       liveChangeEl.className = `ticker-change ${isPos ? 'text-emerald' : 'text-ruby'}`;
+    }
+    if (tcbChangeEl) {
+      tcbChangeEl.textContent = chgText;
+      tcbChangeEl.className = `tcb-chg font-mono tabular-nums ${isPos ? 'text-emerald' : 'text-ruby'}`;
     }
 
     document.querySelectorAll('.live-price-ref').forEach((el) => {
@@ -353,20 +483,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function updateFreshnessTimer() {
-    if (freshnessTimerId) clearInterval(freshnessTimerId);
-    freshnessTimerId = setInterval(() => {
-      if (!state.lastFetchTime) return;
-      const age = Math.round((Date.now() - state.lastFetchTime.getTime()) / 1000);
-      const dataLabelEl = document.getElementById('chart-data-label');
-      if (dataLabelEl) {
-        const timeStr = state.lastFetchTime.toISOString().slice(11, 19) + ' UTC';
-        const ageColor = age > 90 ? '#ef4444' : age > 45 ? '#f5c242' : '#10b981';
-        dataLabelEl.innerHTML = `Data: <strong>${escapeHtml(state.dataProvider || '—')}</strong> (${state.timeframe}) | Candles: ${state.ohlcHistory.length} | Updated: ${timeStr} | Freshness: <span style="color:${ageColor}">${age}s</span>`;
-      }
-    }, 1000);
-  }
-
   function updateChartDataLabel(provider) {
     let labelEl = document.getElementById('chart-data-label');
     if (!labelEl) {
@@ -383,109 +499,458 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     }
     if (labelEl && state.lastFetchTime) {
+      const age = Math.max(0, Math.round((Date.now() - state.lastFetchTime.getTime()) / 1000));
       const timeStr = state.lastFetchTime.toISOString().slice(11, 19) + ' UTC';
-      labelEl.innerHTML = `Data: <strong>${escapeHtml(provider || '—')}</strong> (${state.timeframe}) | Candles: ${state.ohlcHistory.length} | Updated: ${timeStr} | Freshness: <span style="color:#10b981">0s</span>`;
+      const ageColor = age > 90 ? '#ef4444' : age > 45 ? '#f5c242' : '#10b981';
+      labelEl.innerHTML = `Data: <strong>${escapeHtml(provider || state.dataProvider || '—')}</strong> (${state.timeframe}) | Candles: ${state.ohlcHistory.length} | Updated: ${timeStr} | Freshness: <span style="color:${ageColor}">${age}s</span>`;
     }
   }
 
   /* ========================================================================
-     5. LIVE SIGNALS & FUTURE SETUPS ENGINE (/api/signals/live)
+     7. LIVE SIGNALS FEED STATE MACHINE (LOADING / LIVE / STALE / ERROR + DEMO)
      ======================================================================== */
-  async function fetchLiveSignals({ forceRefresh = false } = {}) {
-    const endpoint = `/api/signals/live?tf=${encodeURIComponent(state.timeframe)}${forceRefresh ? '&refresh=1' : ''}`;
-    try {
-      const res = await fetch(endpoint, { signal: AbortSignal.timeout(12000) });
-      const data = await res.json().catch(() => ({}));
+  function buildDemoPreviewSignals(tf) {
+    const baseSpot = Number(state.goldPrice || 2650.0);
+    const nowIso = new Date().toISOString();
+    return [
+      {
+        id: `DEMO-${tf}-BUY-1`,
+        source: 'DEMO_MODE',
+        isDemo: true,
+        status: 'LIVE',
+        pair: 'XAU/USD',
+        direction: 'LONG',
+        timeframe: tf,
+        strategy: 'EMA_9_15_SMC',
+        entry_price: Number(baseSpot.toFixed(2)),
+        stop_loss: Number((baseSpot - 6.5).toFixed(2)),
+        tp1: Number((baseSpot + 13.0).toFixed(2)),
+        tp2: Number((baseSpot + 22.75).toFixed(2)),
+        tp3: Number((baseSpot + 39.0).toFixed(2)),
+        rr_ratio: 2.0,
+        confidence: 88,
+        confidence_inst: 90,
+        confidence_macro: 84,
+        confidence_tech: 89,
+        distance_pips: 0,
+        indicators: { ema9: Number((baseSpot - 1.2).toFixed(2)), ema15: Number((baseSpot - 2.6).toFixed(2)), rsi14: 58.4, atr14: 4.3, ob: [Number((baseSpot - 4.0).toFixed(2)), Number((baseSpot - 1.5).toFixed(2))] },
+        reason: `[DEMO SAMPLE] ${tf} Bullish Demand OB tap + EMA 9 > EMA 15 ribbon alignment + Price Action rejection.`,
+        opened_at: nowIso,
+      },
+      {
+        id: `DEMO-${tf}-SELL-2`,
+        source: 'DEMO_MODE',
+        isDemo: true,
+        status: 'LIVE',
+        pair: 'XAU/USD',
+        direction: 'SHORT',
+        timeframe: tf,
+        strategy: 'PA_BEARISH_PIN_BAR',
+        entry_price: Number((baseSpot + 2.4).toFixed(2)),
+        stop_loss: Number((baseSpot + 9.4).toFixed(2)),
+        tp1: Number((baseSpot - 11.6).toFixed(2)),
+        tp2: Number((baseSpot - 22.1).toFixed(2)),
+        tp3: Number((baseSpot - 39.6).toFixed(2)),
+        rr_ratio: 2.0,
+        confidence: 82,
+        confidence_inst: 84,
+        confidence_macro: 78,
+        confidence_tech: 83,
+        distance_pips: 24.0,
+        indicators: { ema9: Number((baseSpot + 0.8).toFixed(2)), ema15: Number((baseSpot + 2.1).toFixed(2)), rsi14: 64.2, atr14: 4.6, fvg: [Number((baseSpot + 1.8).toFixed(2)), Number((baseSpot + 4.9).toFixed(2))] },
+        reason: `[DEMO SAMPLE] ${tf} Supply FVG retest + Bearish Pin Bar liquidity sweep above swing high.`,
+        opened_at: nowIso,
+      },
+      {
+        id: `DEMO-${tf}-BUY-3`,
+        source: 'DEMO_MODE',
+        isDemo: true,
+        status: 'FUTURE_SETUP',
+        pair: 'XAU/USD',
+        direction: 'LONG',
+        timeframe: tf,
+        strategy: 'OB_Liquidity_Sweep',
+        entry_price: Number((baseSpot - 8.5).toFixed(2)),
+        stop_loss: Number((baseSpot - 15.0).toFixed(2)),
+        tp1: Number((baseSpot + 4.5).toFixed(2)),
+        tp2: Number((baseSpot + 14.25).toFixed(2)),
+        tp3: Number((baseSpot + 30.5).toFixed(2)),
+        rr_ratio: 2.0,
+        confidence: 79,
+        confidence_inst: 82,
+        confidence_macro: 76,
+        confidence_tech: 77,
+        distance_pips: 85.0,
+        indicators: { ema9: Number((baseSpot - 1.2).toFixed(2)), ema15: Number((baseSpot - 2.6).toFixed(2)), rsi14: 48.0, atr14: 4.3 },
+        reason: `[DEMO SAMPLE] Untested ${tf} Demand Order Block 85 pips below spot awaiting mitigation.`,
+        opened_at: nowIso,
+      },
+      {
+        id: `DEMO-${tf}-SELL-4`,
+        source: 'DEMO_MODE',
+        isDemo: true,
+        status: 'FUTURE_SETUP',
+        pair: 'XAU/USD',
+        direction: 'SHORT',
+        timeframe: tf,
+        strategy: 'FVG_Pullback_EMA',
+        entry_price: Number((baseSpot + 11.2).toFixed(2)),
+        stop_loss: Number((baseSpot + 18.2).toFixed(2)),
+        tp1: Number((baseSpot - 2.8).toFixed(2)),
+        tp2: Number((baseSpot - 13.3).toFixed(2)),
+        tp3: Number((baseSpot - 30.8).toFixed(2)),
+        rr_ratio: 2.0,
+        confidence: 76,
+        confidence_inst: 79,
+        confidence_macro: 74,
+        confidence_tech: 72,
+        distance_pips: 112.0,
+        indicators: { ema9: Number((baseSpot - 1.2).toFixed(2)), ema15: Number((baseSpot - 2.6).toFixed(2)), rsi14: 61.5, atr14: 4.6 },
+        reason: `[DEMO SAMPLE] Unfilled ${tf} Bearish FVG imbalance 112 pips above current spot.`,
+        opened_at: nowIso,
+      },
+    ];
+  }
 
-      if (!res.ok) {
-        const detail = data?.detail || data?.error || res.statusText || 'Live signal API error';
-        setFeedBadge(`HTTP ${res.status} ERROR`, 'error');
-        renderSignalFeedError(res.status, detail);
-        renderFutureSetupsError(res.status, detail);
-        showHttpErrorBanner(`/api/signals/live HTTP ${res.status}`, detail);
-        return null;
-      }
+  function updateFeedHealthUI() {
+    const healthBadge = document.getElementById('feed-health-badge');
+    const healthText = document.getElementById('feed-health-text');
+    const feedBadge = document.getElementById('signal-feed-badge');
+    const feedBadgeText = document.getElementById('signal-feed-status-badge');
+    const feedDot = document.getElementById('signal-feed-dot');
 
-      lastLivePayload = data;
-      state.liveSignals = Array.isArray(data.live_signals) ? data.live_signals : [];
-      state.futureSetups = Array.isArray(data.future_setups) ? data.future_setups : [];
-      state.allSignals = [...state.liveSignals, ...state.futureSetups];
-      state.indicators = data.indicators || null;
-      state.smcAnalysis = data.smc_analysis || null;
-      if (data.macro) state.macro = data.macro;
+    if (state.demoMode) {
+      if (healthBadge) healthBadge.className = 'feed-health-badge health-demo';
+      if (healthText) healthText.textContent = 'DEMO MODE';
+      if (feedBadge) feedBadge.className = 'tv-live-badge feed-header-live-pill mode-demo';
+      if (feedBadgeText) feedBadgeText.textContent = 'DEMO PREVIEW';
+      if (feedDot) feedDot.style.backgroundColor = '#a855f7';
+      return;
+    }
 
-      if (typeof data.spot_price === 'number' && !state.goldPrice) {
-        state.goldPrice = data.spot_price;
-        state.dataProvider = data.provider || 'Server OHLCV';
-        state.lastFetchTime = new Date();
-        updateTopTickerUI(null);
-      }
+    const ageSec = state.lastSignalsSyncAt
+      ? Math.max(0, Math.floor((Date.now() - state.lastSignalsSyncAt) / 1000))
+      : null;
 
-      // Bind Hero Card strictly to live_signals[0] (or user-selected live signal)
-      if (state.liveSignals.length > 0) {
-        const selected = state.signal && state.allSignals.find((s) => s.id === state.signal.id);
-        state.signal = selected || state.liveSignals[0];
-      } else {
-        // Only preserve manual selection if it is still in future_setups; otherwise show Monitoring state
-        const manualFuture = state.signal && state.futureSetups.find((s) => s.id === state.signal.id);
-        state.signal = manualFuture || null;
-      }
-
-      updateHeroSignalUI();
-      renderSignalFeed();
-      renderFutureSetups();
-      updateMacroStreamUI();
-      updateBlueprintJsonPreview(data);
-
-      if (state.lwChart && state.lwCandleSeries) {
-        drawSMCOverlays();
-      }
-
-      const navBadge = document.getElementById('nav-badge-terminal');
-      if (navBadge) {
-        const count = state.liveSignals.length || state.futureSetups.length;
-        navBadge.textContent = count;
-        navBadge.style.display = count > 0 ? 'inline-flex' : 'none';
-      }
-
-      return data;
-    } catch (err) {
-      const msg = err.name === 'TimeoutError' ? 'Live signal scan timed out' : err.message;
-      setFeedBadge('API ERROR', 'error');
-      renderSignalFeedError('NET', msg);
-      renderFutureSetupsError('NET', msg);
-      showHttpErrorBanner('/api/signals/live', msg);
-      return null;
+    if (state.feedState === 'LOADING') {
+      if (healthBadge) healthBadge.className = 'feed-health-badge health-loading';
+      if (healthText) healthText.textContent = `SYNCING ${state.timeframe}...`;
+      if (feedBadge) feedBadge.className = 'tv-live-badge feed-header-live-pill mode-loading';
+      if (feedBadgeText) feedBadgeText.textContent = 'LOADING';
+      if (feedDot) feedDot.style.backgroundColor = '#f5c242';
+    } else if (state.feedState === 'STALE') {
+      if (healthBadge) healthBadge.className = 'feed-health-badge health-stale';
+      if (healthText) healthText.textContent = ageSec != null ? `STALE (${ageSec}s)` : 'STALE';
+      if (feedBadge) feedBadge.className = 'tv-live-badge feed-header-live-pill mode-stale';
+      if (feedBadgeText) feedBadgeText.textContent = 'STALE — RETRYING';
+      if (feedDot) feedDot.style.backgroundColor = '#f59e0b';
+    } else if (state.feedState === 'ERROR') {
+      if (healthBadge) healthBadge.className = 'feed-health-badge health-error';
+      if (healthText) healthText.textContent = 'FEED ERROR';
+      if (feedBadge) feedBadge.className = 'tv-live-badge feed-header-live-pill mode-error';
+      if (feedBadgeText) feedBadgeText.textContent = 'ERROR';
+      if (feedDot) feedDot.style.backgroundColor = '#ef4444';
+    } else {
+      const label = ageSec != null ? `Synced ${ageSec}s ago` : 'LIVE';
+      if (healthBadge) healthBadge.className = 'feed-health-badge health-live';
+      if (healthText) healthText.textContent = label;
+      if (feedBadge) feedBadge.className = 'tv-live-badge feed-header-live-pill mode-live';
+      if (feedBadgeText) feedBadgeText.textContent = `LIVE • ${label}`;
+      if (feedDot) feedDot.style.backgroundColor = '#10b981';
     }
   }
 
-  function setFeedBadge(text, mode = 'live') {
-    const badge = document.getElementById('signal-feed-badge');
-    const textEl = document.getElementById('signal-feed-status-badge');
-    const dotEl = document.getElementById('signal-feed-dot');
-    const futureBadge = document.getElementById('future-setups-badge');
-    if (textEl) textEl.textContent = text;
-    if (badge) {
-      if (mode === 'error') {
-        badge.style.background = 'rgba(239,68,68,0.15)';
-        badge.style.borderColor = 'rgba(239,68,68,0.45)';
-        badge.style.color = '#ef4444';
-      } else if (mode === 'future') {
-        badge.style.background = 'rgba(245,194,66,0.15)';
-        badge.style.borderColor = 'rgba(245,194,66,0.45)';
-        badge.style.color = '#f5c242';
-      } else {
-        badge.style.background = 'rgba(16,185,129,0.12)';
-        badge.style.borderColor = 'rgba(16,185,129,0.4)';
-        badge.style.color = '#10b981';
+  function renderFeedStateBanner() {
+    const banner = document.getElementById('feed-state-banner');
+    if (!banner) return;
+
+    if (state.demoMode) {
+      banner.style.display = 'flex';
+      banner.className = 'feed-state-banner banner-demo';
+      banner.innerHTML = `
+        <div class="banner-msg">
+          <i data-lucide="flask-conical"></i>
+          <span><strong>DEMO MODE</strong> — Displaying offline simulated sample cards for preview only. Not live market signals.</span>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-exit-demo-banner">Exit Demo Mode</button>
+      `;
+      document.getElementById('btn-exit-demo-banner')?.addEventListener('click', () => setDemoMode(false));
+      if (window.lucide) window.lucide.createIcons();
+      return;
+    }
+
+    if (state.feedState === 'STALE') {
+      const ageSec = state.lastSignalsSyncAt
+        ? Math.max(0, Math.floor((Date.now() - state.lastSignalsSyncAt) / 1000))
+        : Math.round((state.pollIntervalMs * 2) / 1000);
+      const errNote = state.lastSignalsError ? ` • ${escapeHtml(state.lastSignalsError)}` : '';
+      banner.style.display = 'flex';
+      banner.className = 'feed-state-banner banner-stale';
+      banner.innerHTML = `
+        <div class="banner-msg">
+          <i data-lucide="alert-triangle"></i>
+          <span><strong>Feed Stale — Retrying</strong> (Last synced ${ageSec}s ago${errNote})</span>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" id="btn-stale-retry">Retry</button>
+      `;
+      document.getElementById('btn-stale-retry')?.addEventListener('click', () => {
+        fetchLiveSignals({ forceRefresh: true, showSkeleton: false });
+      });
+      if (window.lucide) window.lucide.createIcons();
+      return;
+    }
+
+    if (state.feedState === 'ERROR') {
+      banner.style.display = 'flex';
+      banner.className = 'feed-state-banner banner-error';
+      banner.innerHTML = `
+        <div class="banner-msg">
+          <i data-lucide="x-circle"></i>
+          <span><strong>Signal Feed Error:</strong> ${escapeHtml(state.lastSignalsError || 'Unable to reach /api/signals/live')}</span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button type="button" class="btn btn-outline btn-xs" id="btn-banner-retry">Retry</button>
+          <button type="button" class="btn btn-outline btn-xs" id="btn-banner-demo">Demo Mode</button>
+        </div>
+      `;
+      document.getElementById('btn-banner-retry')?.addEventListener('click', () => {
+        fetchLiveSignals({ forceRefresh: true, showSkeleton: true });
+      });
+      document.getElementById('btn-banner-demo')?.addEventListener('click', () => setDemoMode(true));
+      if (window.lucide) window.lucide.createIcons();
+      return;
+    }
+
+    banner.style.display = 'none';
+    banner.innerHTML = '';
+  }
+
+  function renderSkeletonCards() {
+    const container = document.getElementById('signal-feed-list');
+    if (!container) return;
+    container.innerHTML = Array.from({ length: 4 }, (_, i) => `
+      <div class="signal-skeleton-card" aria-hidden="true" data-skel="${i}">
+        <div class="skel-row-top">
+          <div class="skel-pill skel-w-80"></div>
+          <div class="skel-pill skel-w-60"></div>
+        </div>
+        <div class="skel-line skel-w-full"></div>
+        <div class="skel-line skel-w-75"></div>
+        <div class="skel-chips">
+          <div class="skel-pill skel-w-60"></div>
+          <div class="skel-pill skel-w-60"></div>
+          <div class="skel-pill skel-w-60"></div>
+        </div>
+        <div class="skel-levels-grid">
+          <div class="skel-box"></div>
+          <div class="skel-box"></div>
+          <div class="skel-box"></div>
+          <div class="skel-box"></div>
+        </div>
+        <div class="skel-row-top" style="margin-top:auto;">
+          <div class="skel-pill skel-w-70"></div>
+          <div class="skel-pill skel-w-90"></div>
+        </div>
+      </div>
+    `).join('');
+
+    const countEl = document.getElementById('signals-count-badge');
+    if (countEl) countEl.textContent = `Loading ${state.timeframe}...`;
+  }
+
+  function transitionFeedState(nextState, { errorMessage = null } = {}) {
+    state.feedState = nextState;
+    if (errorMessage !== undefined) {
+      state.lastSignalsError = errorMessage;
+    }
+    updateFeedHealthUI();
+    renderFeedStateBanner();
+
+    if (nextState === 'LOADING') {
+      renderSkeletonCards();
+    } else if (nextState === 'ERROR') {
+      renderSignalFeedErrorCard(errorMessage || state.lastSignalsError || 'Live backend unavailable');
+    } else {
+      renderSignalFeed();
+    }
+  }
+
+  function setDemoMode(enabled) {
+    state.demoMode = Boolean(enabled);
+    const toggleBtn = document.getElementById('btn-demo-mode-toggle');
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('active', state.demoMode);
+      toggleBtn.setAttribute('aria-pressed', state.demoMode ? 'true' : 'false');
+    }
+    if (state.demoMode) {
+      if (signalsAbortCtrl) {
+        try { signalsAbortCtrl.abort('demo_mode'); } catch (_) {}
       }
+      const demoCards = buildDemoPreviewSignals(state.timeframe);
+      state.liveSignals = demoCards.filter((s) => s.status === 'LIVE');
+      state.futureSetups = demoCards.filter((s) => s.status === 'FUTURE_SETUP');
+      state.allSignals = demoCards;
+      state.signal = demoCards[0];
+      updateFeedHealthUI();
+      renderFeedStateBanner();
+      renderSignalFeed();
+      renderFutureSetups();
+      updateHeroSignalUI();
+    } else {
+      fetchLiveSignals({ forceRefresh: true, showSkeleton: true });
     }
-    if (dotEl) {
-      dotEl.style.background = mode === 'error' ? '#ef4444' : mode === 'future' ? '#f5c242' : '#10b981';
+  }
+
+  async function fetchLiveSignals({ forceRefresh = false, showSkeleton = false } = {}) {
+    if (state.demoMode) return null;
+
+    const requestedTf = state.timeframe;
+    const endpoint = `/api/signals/live?tf=${encodeURIComponent(requestedTf)}${forceRefresh ? '&refresh=1' : ''}`;
+
+    if (showSkeleton || (state.allSignals.length === 0 && !state.lastSignalsSyncAt)) {
+      transitionFeedState('LOADING', { errorMessage: null });
+    } else {
+      updateFeedHealthUI();
     }
-    if (futureBadge) {
-      futureBadge.textContent = mode === 'error' ? 'ERROR' : `${state.futureSetups.length} SETUPS`;
+
+    const result = await fetchJsonWithAbort(endpoint, signalsAbortCtrl, 12_000);
+    signalsAbortCtrl = result.ctrl;
+
+    if (result.aborted) return null;
+
+    // If user switched TF before this completed, discard quietly
+    if (requestedTf !== state.timeframe) return null;
+
+    if (result.error || !result.res) {
+      const msg = result.error || 'Network request failed';
+      return handleSignalsFailure(msg, forceRefresh || showSkeleton);
     }
+
+    const { res, data } = result;
+    if (!res.ok) {
+      const detail = data?.detail || data?.error || res.statusText || 'Live signal API error';
+      return handleSignalsFailure(`HTTP ${res.status}: ${detail}`, forceRefresh || showSkeleton);
+    }
+
+    if (!data || !Array.isArray(data.live_signals) || !Array.isArray(data.future_setups)) {
+      return handleSignalsFailure('Invalid /api/signals/live response schema', forceRefresh || showSkeleton);
+    }
+
+    lastLivePayload = data;
+    state.consecutiveSignalErrors = 0;
+    state.lastSignalsSyncAt = Date.now();
+    state.lastSignalsError = null;
+    state.liveSignals = data.live_signals;
+    state.futureSetups = data.future_setups;
+    state.allSignals = [...state.liveSignals, ...state.futureSetups];
+    state.indicators = data.indicators || null;
+    state.smcAnalysis = data.smc_analysis || null;
+    if (data.macro) state.macro = data.macro;
+
+    if (typeof data.spot_price === 'number' && !state.goldPrice) {
+      state.goldPrice = data.spot_price;
+      state.dataProvider = data.provider || 'Server OHLCV';
+      state.lastFetchTime = new Date();
+      updateTopTickerUI(null);
+    }
+
+    const matchingSelection = state.signal && state.allSignals.find((s) => s.id === state.signal.id);
+    if (matchingSelection) {
+      state.signal = matchingSelection;
+    } else if (state.liveSignals.length > 0) {
+      state.signal = state.liveSignals[0];
+    } else {
+      state.signal = state.futureSetups[0] || null;
+    }
+
+    transitionFeedState('LIVE', { errorMessage: null });
+    updateHeroSignalUI();
+    renderFutureSetups();
+    updateMacroStreamUI();
+    updateBlueprintJsonPreview(data);
+
+    if (state.lwChart && state.lwCandleSeries) {
+      drawSMCOverlays();
+    }
+
+    const navBadge = document.getElementById('nav-badge-terminal');
+    if (navBadge) {
+      const count = getFilteredSignals().length;
+      navBadge.textContent = count;
+      navBadge.style.display = count > 0 ? 'inline-flex' : 'none';
+    }
+
+    return data;
+  }
+
+  function handleSignalsFailure(reason, hadRequestedFresh) {
+    state.consecutiveSignalErrors += 1;
+    showHttpErrorBanner('/api/signals/live', reason);
+
+    const hasExistingData = state.allSignals.length > 0 && state.lastSignalsSyncAt;
+    if (!hasExistingData || hadRequestedFresh || state.consecutiveSignalErrors >= 2) {
+      transitionFeedState('ERROR', { errorMessage: reason });
+      renderFutureSetupsError('ERR', reason);
+    } else {
+      transitionFeedState('STALE', { errorMessage: reason });
+    }
+    return null;
+  }
+
+  function renderSignalFeedErrorCard(reason) {
+    const container = document.getElementById('signal-feed-list');
+    if (!container) return;
+
+    const countEl = document.getElementById('signals-count-badge');
+    if (countEl) countEl.textContent = 'Feed Error';
+
+    container.innerHTML = `
+      <div class="feed-error-state">
+        <div class="feed-error-icon"><i data-lucide="alert-octagon"></i></div>
+        <div class="feed-error-title">Unable to load Live Signals (${escapeHtml(state.timeframe)})</div>
+        <p class="feed-error-detail">${escapeHtml(reason)}</p>
+        <div class="feed-error-actions">
+          <button type="button" class="btn btn-gold btn-sm" id="btn-card-retry">
+            <i data-lucide="rotate-cw"></i> Retry Live Scan
+          </button>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-card-demo">
+            <i data-lucide="flask-conical"></i> Enable Demo Mode
+          </button>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('btn-card-retry')?.addEventListener('click', () => {
+      fetchLiveSignals({ forceRefresh: true, showSkeleton: true });
+    });
+    document.getElementById('btn-card-demo')?.addEventListener('click', () => setDemoMode(true));
+
+    if (window.lucide) window.lucide.createIcons();
+  }
+
+  function getFilteredSignals() {
+    let items = Array.isArray(state.allSignals) ? [...state.allSignals] : [];
+
+    // Sync Live Signals Feed filter state with activeTimeframe (unless user expanded to All TFs)
+    if (!state.feedShowAllTfs && !state.demoMode) {
+      items = items.filter((sig) => String(sig.timeframe || '').toUpperCase() === state.timeframe);
+    }
+
+    // Direction filter: All | BUY (LONG) | SELL (SHORT)
+    if (state.feedDirFilter === 'BUY') {
+      items = items.filter((sig) => sig.direction === 'LONG' || sig.direction === 'BUY');
+    } else if (state.feedDirFilter === 'SELL') {
+      items = items.filter((sig) => sig.direction === 'SHORT' || sig.direction === 'SELL');
+    }
+
+    // Status toggle: Active Only filters strictly to triggered LIVE setups
+    if (state.feedActiveOnly) {
+      items = items.filter((sig) => sig.status === 'LIVE');
+    } else {
+      items = items.filter((sig) => sig.status === 'LIVE' || sig.status === 'FUTURE_SETUP');
+    }
+
+    return items;
   }
 
   function updateHeroSignalUI() {
@@ -522,7 +987,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const sig = state.signal;
     if (!sig) {
-      // No LIVE signal triggered right now — explicit monitoring state (zero static 92% mock)
       if (els.badge) {
         els.badge.className = 'signal-type-badge';
         els.badge.style.cssText = 'background:rgba(245,194,66,0.14);border:1px solid rgba(245,194,66,0.45);color:#f5c242;';
@@ -548,7 +1012,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (els.reason) {
         els.reason.textContent = nextF
           ? `No active trigger at current spot (${formatPrice(state.goldPrice)}). Closest upcoming zone: ${nextF.timeframe} ${nextF.direction} ${nextF.strategy} at ${formatPrice(nextF.entry_price)} (${nextF.distance_pips} pips away).`
-          : `Monitoring M5/M15/H1/H4 OHLCV structure at ${formatPrice(state.goldPrice)} — awaiting OB/FVG/EMA 9-15 confluence.`;
+          : `Monitoring ${state.timeframe} & multi-TF OHLCV structure at ${formatPrice(state.goldPrice)} — awaiting OB/FVG/EMA 9-15 confluence.`;
       }
       if (els.score) els.score.textContent = '—';
       if (els.gauge) els.gauge.style.strokeDashoffset = '314';
@@ -562,17 +1026,18 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const isLong = sig.direction === 'LONG';
+    const isLong = sig.direction === 'LONG' || sig.direction === 'BUY';
     const isFuture = sig.status === 'FUTURE_SETUP';
+    const buySellLabel = isLong ? 'BUY' : 'SELL';
     if (els.badge) {
       els.badge.style.cssText = '';
       if (isFuture) {
         els.badge.className = 'signal-type-badge';
         els.badge.style.cssText = 'background:rgba(245,194,66,0.15);border:1px solid rgba(245,194,66,0.45);color:#f5c242;';
-        els.badge.innerHTML = `<i data-lucide="clock"></i> <span id="hero-signal-label">FUTURE SETUP (${sig.direction}) • ${sig.distance_pips} PIPS AWAY</span>`;
+        els.badge.innerHTML = `<i data-lucide="clock"></i> <span id="hero-signal-label">${sig.isDemo ? '[DEMO] ' : ''}FUTURE ${buySellLabel} SETUP (${sig.timeframe}) • ${sig.distance_pips} PIPS AWAY</span>`;
       } else {
         els.badge.className = `signal-type-badge ${isLong ? 'signal-buy' : 'signal-sell'}`;
-        els.badge.innerHTML = `<i data-lucide="${isLong ? 'trending-up' : 'trending-down'}"></i> <span id="hero-signal-label">LIVE ${sig.direction} SIGNAL (${sig.timeframe})</span>`;
+        els.badge.innerHTML = `<i data-lucide="${isLong ? 'trending-up' : 'trending-down'}"></i> <span id="hero-signal-label">${sig.isDemo ? '[DEMO] ' : ''}LIVE ${buySellLabel} SIGNAL (${sig.timeframe})</span>`;
       }
     }
 
@@ -621,24 +1086,27 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function renderSignalCardHtml(sig, isActive) {
-    const isLong = sig.direction === 'LONG';
+    const isLong = sig.direction === 'LONG' || sig.direction === 'BUY';
     const isFuture = sig.status === 'FUTURE_SETUP';
-    const dirClass = isFuture ? 'sig-predictive' : (isLong ? 'sig-long' : 'sig-short');
+    const dirClass = isLong ? 'sig-long' : 'sig-short';
+    const statusBorderClass = isFuture ? 'sig-predictive' : '';
     const badgeClass = isLong ? 'sig-dir-long' : 'sig-dir-short';
     const confClass = sig.confidence >= 85 ? 'sig-conf-high' : sig.confidence >= 70 ? 'sig-conf-med' : 'sig-conf-low';
 
-    const statusBadge = isFuture
-      ? `<span class="badge-future-amber">⏳ FUTURE SETUP</span><span class="sig-dist-pill">${sig.distance_pips} pips away</span>`
-      : `<span class="badge-live-pulse">● LIVE NOW</span>`;
+    const statusBadge = sig.isDemo
+      ? `<span class="badge-demo-tag">DEMO PREVIEW</span>`
+      : isFuture
+        ? `<span class="badge-future-amber">⏳ PENDING • ${sig.distance_pips}p</span>`
+        : `<span class="badge-live-pulse">● LIVE NOW</span>`;
 
     const ind = sig.indicators || {};
     const chips = [
-      ind.ema9 != null ? `<span class="ind-chip">EMA9: <strong>$${ind.ema9}</strong></span>` : '',
-      ind.ema15 != null ? `<span class="ind-chip">EMA15: <strong>$${ind.ema15}</strong></span>` : '',
-      ind.rsi14 != null ? `<span class="ind-chip">RSI(14): <strong>${ind.rsi14}</strong></span>` : '',
-      ind.atr14 != null ? `<span class="ind-chip">ATR(14): <strong>${ind.atr14}</strong></span>` : '',
-      ind.ob ? `<span class="ind-chip">OB: <strong>$${ind.ob[0]}–$${ind.ob[1]}</strong></span>` : '',
-      ind.fvg ? `<span class="ind-chip">FVG: <strong>$${ind.fvg[0]}–$${ind.fvg[1]}</strong></span>` : '',
+      ind.ema9 != null ? `<span class="ind-chip">EMA9 <strong>$${ind.ema9}</strong></span>` : '',
+      ind.ema15 != null ? `<span class="ind-chip">EMA15 <strong>$${ind.ema15}</strong></span>` : '',
+      ind.rsi14 != null ? `<span class="ind-chip">RSI <strong>${ind.rsi14}</strong></span>` : '',
+      ind.atr14 != null ? `<span class="ind-chip">ATR <strong>${ind.atr14}</strong></span>` : '',
+      ind.ob ? `<span class="ind-chip">OB <strong>$${ind.ob[0]}–$${ind.ob[1]}</strong></span>` : '',
+      ind.fvg ? `<span class="ind-chip">FVG <strong>$${ind.fvg[0]}–$${ind.fvg[1]}</strong></span>` : '',
     ].filter(Boolean).join('');
 
     const inst = sig.confidence_inst ?? sig.confidence;
@@ -646,29 +1114,50 @@ document.addEventListener('DOMContentLoaded', () => {
     const tech = sig.confidence_tech ?? sig.confidence;
 
     return {
-      className: `sig-item ${dirClass}${isActive ? ' sig-active' : ''}`,
+      className: `sig-item sig-rect-card ${dirClass} ${statusBorderClass}${isActive ? ' sig-active' : ''}`,
       html: `
         <div class="sig-item-header">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span class="sig-dir-badge ${badgeClass}">${isLong ? '▲ LONG' : '▼ SHORT'}</span>
+          <div class="sig-header-badges">
+            <span class="sig-dir-badge ${badgeClass}">${isLong ? '▲ BUY' : '▼ SELL'}</span>
             ${statusBadge}
+            <button type="button" class="sig-tf-chip" data-switch-tf="${escapeHtml(sig.timeframe)}" title="Sync terminal to ${escapeHtml(sig.timeframe)}">${escapeHtml(sig.timeframe)}</button>
             <span class="sig-strategy-tag">${escapeHtml(sig.strategy)}</span>
           </div>
           <span class="sig-conf-badge ${confClass}">${sig.confidence}%</span>
         </div>
+
         <div class="sig-reason">${escapeHtml(sig.reason)}</div>
+
         ${chips ? `<div class="sig-indicator-chips">${chips}</div>` : ''}
-        <div class="sig-levels">
-          <span class="sig-level-item"><span class="sig-level-label">${isFuture ? 'PROJECTED' : 'ENTRY'}</span><span class="sig-level-val entry-val">${formatPrice(sig.entry_price)}</span></span>
-          <span class="sig-level-item"><span class="sig-level-label">SL</span><span class="sig-level-val sl-val">${formatPrice(sig.stop_loss)}</span></span>
-          <span class="sig-level-item"><span class="sig-level-label">TP1</span><span class="sig-level-val tp-val">${formatPrice(sig.tp1)}</span></span>
-          ${sig.tp2 ? `<span class="sig-level-item"><span class="sig-level-label">TP2</span><span class="sig-level-val" style="color:var(--gold-primary);">${formatPrice(sig.tp2)}</span></span>` : ''}
-          ${sig.tp3 ? `<span class="sig-level-item"><span class="sig-level-label">TP3</span><span class="sig-level-val" style="color:var(--gold-bright);">${formatPrice(sig.tp3)}</span></span>` : ''}
+
+        <div class="sig-levels-grid">
+          <div class="sig-level-cell">
+            <span class="sig-level-label">${isFuture ? 'ZONE' : 'ENTRY'}</span>
+            <span class="sig-level-val entry-val tabular-nums">${formatPrice(sig.entry_price)}</span>
+          </div>
+          <div class="sig-level-cell">
+            <span class="sig-level-label">SL</span>
+            <span class="sig-level-val sl-val tabular-nums">${formatPrice(sig.stop_loss)}</span>
+          </div>
+          <div class="sig-level-cell">
+            <span class="sig-level-label">TP1 (1:2)</span>
+            <span class="sig-level-val tp-val tabular-nums">${formatPrice(sig.tp1)}</span>
+          </div>
+          <div class="sig-level-cell">
+            <span class="sig-level-label">TP2</span>
+            <span class="sig-level-val tabular-nums" style="color:var(--gold-primary);">${formatPrice(sig.tp2)}</span>
+          </div>
+          <div class="sig-level-cell">
+            <span class="sig-level-label">TP3</span>
+            <span class="sig-level-val tabular-nums" style="color:var(--gold-bright);">${formatPrice(sig.tp3)}</span>
+          </div>
         </div>
+
         <div class="sig-footer">
           <span class="sig-rr">Min RR 1:${Number(sig.rr_ratio || 2).toFixed(1)}</span>
           <span class="sig-time">${escapeHtml(sig.timeframe)} • ${formatUtcTimestamp(sig.opened_at)}</span>
         </div>
+
         <div class="sig-expand-btn" onclick="toggleSigExpand(this)">
           <i data-lucide="chevron-down"></i> 3-Pillar Breakdown
         </div>
@@ -697,60 +1186,92 @@ document.addEventListener('DOMContentLoaded', () => {
     const container = document.getElementById('signal-feed-list');
     if (!container) return;
 
-    const liveCount = state.liveSignals.length;
-    const futureCount = state.futureSetups.length;
-
-    if (liveCount > 0) {
-      setFeedBadge(`${liveCount} LIVE • ${futureCount} FUTURE`, 'live');
-    } else if (futureCount > 0) {
-      setFeedBadge(`WATCHING (${futureCount} FUTURE SETUPS)`, 'future');
-    } else {
-      setFeedBadge('NO ACTIVE SETUP', 'future');
+    if (state.feedState === 'LOADING' && !state.demoMode) {
+      renderSkeletonCards();
+      return;
     }
 
-    if (state.allSignals.length === 0) {
+    const futureBadge = document.getElementById('future-setups-badge');
+    if (futureBadge) {
+      futureBadge.textContent = `${state.futureSetups.length} SETUPS`;
+    }
+
+    const filtered = getFilteredSignals();
+    const countEl = document.getElementById('signals-count-badge');
+    if (countEl) {
+      if (state.demoMode) {
+        countEl.textContent = `${filtered.length} Demo ${filtered.length === 1 ? 'Setup' : 'Setups'}`;
+      } else if (state.feedActiveOnly) {
+        countEl.textContent = `${filtered.length} Live ${filtered.length === 1 ? 'Trigger' : 'Triggers'}`;
+      } else {
+        countEl.textContent = `${filtered.length} Active ${filtered.length === 1 ? 'Setup' : 'Setups'}`;
+      }
+    }
+
+    if (filtered.length === 0) {
+      const totalAcrossAllTfs = state.allSignals.length;
+      const scopeDesc = state.feedShowAllTfs ? 'all scanned timeframes' : state.timeframe;
+      const dirDesc = state.feedDirFilter === 'ALL' ? '' : `${state.feedDirFilter} `;
+      const statusDesc = state.feedActiveOnly ? 'LIVE triggered ' : '';
+
       container.innerHTML = `
-        <div style="text-align:center;color:var(--text-dim);padding:28px 20px;font-size:12px;line-height:1.6;">
-          No active LIVE or FUTURE_SETUP triggers detected across M5/M15/H1/H4 at ${formatPrice(state.goldPrice)}.
+        <div class="feed-empty-state">
+          <div class="feed-empty-msg">
+            No ${escapeHtml(statusDesc)}${escapeHtml(dirDesc)}setups matched on <strong>${escapeHtml(scopeDesc)}</strong> at ${formatPrice(state.goldPrice)}.
+            ${totalAcrossAllTfs > 0 ? `<span style="color:var(--text-secondary);">(${totalAcrossAllTfs} setup${totalAcrossAllTfs === 1 ? '' : 's'} available across multi-TF / all filters)</span>` : ''}
+          </div>
+          <div class="feed-empty-actions">
+            ${state.feedDirFilter !== 'ALL' ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-all-dir">Show All Directions</button>` : ''}
+            ${state.feedActiveOnly ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-include-pending">Include Queued Setups</button>` : ''}
+            ${!state.feedShowAllTfs && totalAcrossAllTfs > 0 ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-all-tfs">Show All TFs (${totalAcrossAllTfs})</button>` : ''}
+            <button type="button" class="btn btn-gold btn-xs" id="btn-empty-rescan">Scan Now</button>
+          </div>
         </div>
       `;
+
+      document.getElementById('btn-empty-all-dir')?.addEventListener('click', () => setFeedDirectionFilter('ALL'));
+      document.getElementById('btn-empty-include-pending')?.addEventListener('click', () => setFeedActiveOnly(false));
+      document.getElementById('btn-empty-all-tfs')?.addEventListener('click', () => setFeedTfScope(true));
+      document.getElementById('btn-empty-rescan')?.addEventListener('click', () => {
+        fetchLiveSignals({ forceRefresh: true, showSkeleton: true });
+      });
       return;
     }
 
     const activeId = state.signal?.id;
     container.innerHTML = '';
 
-    // Strictly render LIVE NOW cards first, followed by FUTURE_SETUP cards
-    state.allSignals.forEach((sig) => {
+    filtered.forEach((sig) => {
       const { className, html } = renderSignalCardHtml(sig, sig.id === activeId);
-      const div = document.createElement('div');
-      div.className = className;
-      div.setAttribute('data-sig-id', sig.id);
-      div.innerHTML = html;
+      const card = document.createElement('article');
+      card.className = className;
+      card.setAttribute('data-sig-id', sig.id);
+      card.innerHTML = html;
 
-      div.addEventListener('click', (e) => {
-        if (e.target.closest('.sig-expand-btn') || e.target.closest('.sig-expanded-detail')) return;
+      // Bi-directional TF sync: clicking a card's TF chip syncs activeTimeframe
+      card.querySelectorAll('[data-switch-tf]').forEach((tfBtn) => {
+        tfBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const targetTf = tfBtn.getAttribute('data-switch-tf');
+          if (targetTf && VALID_TFS.includes(targetTf)) {
+            setTimeframe(targetTf, true, true);
+          }
+        });
+      });
+
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('.sig-expand-btn') || e.target.closest('.sig-expanded-detail') || e.target.closest('[data-switch-tf]')) return;
         document.querySelectorAll('#signal-feed-list .sig-item').forEach((el) => el.classList.remove('sig-active'));
-        div.classList.add('sig-active');
+        card.classList.add('sig-active');
         state.signal = sig;
         updateHeroSignalUI();
         drawSMCOverlays();
       });
 
-      container.appendChild(div);
+      container.appendChild(card);
     });
 
     if (window.lucide) window.lucide.createIcons();
-  }
-
-  function renderSignalFeedError(status, detail) {
-    const container = document.getElementById('signal-feed-list');
-    if (!container) return;
-    container.innerHTML = `
-      <div class="http-error-banner" style="margin:8px;">
-        <span>⚠ /api/signals/live returned HTTP ${escapeHtml(status)}: ${escapeHtml(detail)}</span>
-      </div>
-    `;
   }
 
   function renderFutureSetups() {
@@ -771,7 +1292,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const div = document.createElement('div');
       div.className = 'predictive-item';
       div.style.cursor = 'pointer';
-      const dirColor = setup.direction === 'LONG' ? 'var(--emerald)' : 'var(--ruby)';
+      const isLong = setup.direction === 'LONG' || setup.direction === 'BUY';
+      const dirColor = isLong ? 'var(--emerald)' : 'var(--ruby)';
       div.innerHTML = `
         <div class="pred-header">
           <span class="pred-alert-tag"><i data-lucide="clock"></i> FUTURE SETUP • ${setup.distance_pips} PIPS</span>
@@ -779,7 +1301,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
         <div class="pred-desc">${escapeHtml(setup.reason)}</div>
         <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
-          <span class="pred-price" style="color:${dirColor};">${setup.direction} @ ${formatPrice(setup.entry_price)}</span>
+          <span class="pred-price" style="color:${dirColor};">${isLong ? 'BUY' : 'SELL'} @ ${formatPrice(setup.entry_price)}</span>
           <span style="font-size:10px;color:var(--text-dim);">SL ${formatPrice(setup.stop_loss)} • TP1 ${formatPrice(setup.tp1)}</span>
         </div>
       `;
@@ -799,7 +1321,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!container) return;
     container.innerHTML = `
       <div class="http-error-banner">
-        <span>⚠ Future Setups Error (HTTP ${escapeHtml(status)}): ${escapeHtml(detail)}</span>
+        <span>⚠ Upcoming Zone Error (${escapeHtml(status)}): ${escapeHtml(detail)}</span>
       </div>
     `;
   }
@@ -816,7 +1338,107 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   /* ========================================================================
-     6. MULTI-LAYER DATA STREAM UI (Dynamic — Zero Static Mock Text)
+     8. FEED FILTER CONTROLS & TRADINGVIEW ENLARGE TO FULL SIZE
+     ======================================================================== */
+  function setFeedDirectionFilter(dir) {
+    state.feedDirFilter = ['ALL', 'BUY', 'SELL'].includes(dir) ? dir : 'ALL';
+    document.querySelectorAll('#feed-dir-filters .filter-pill').forEach((btn) => {
+      const active = btn.getAttribute('data-dir') === state.feedDirFilter;
+      btn.classList.toggle('active', active);
+    });
+    renderSignalFeed();
+  }
+
+  function setFeedActiveOnly(activeOnly) {
+    state.feedActiveOnly = Boolean(activeOnly);
+    const btn = document.getElementById('btn-filter-active-only');
+    if (btn) {
+      btn.classList.toggle('active', state.feedActiveOnly);
+      btn.setAttribute('aria-pressed', state.feedActiveOnly ? 'true' : 'false');
+    }
+    renderSignalFeed();
+  }
+
+  function setFeedTfScope(showAll) {
+    state.feedShowAllTfs = Boolean(showAll);
+    const btn = document.getElementById('btn-filter-tf-scope');
+    const lbl = document.getElementById('feed-tf-scope-label');
+    if (btn) {
+      btn.classList.toggle('active', !state.feedShowAllTfs);
+      btn.setAttribute('aria-pressed', state.feedShowAllTfs ? 'true' : 'false');
+    }
+    if (lbl) {
+      lbl.textContent = state.feedShowAllTfs ? 'All TFs' : `TF: ${state.timeframe}`;
+    }
+    renderSignalFeed();
+  }
+
+  function initFeedFilterControls() {
+    document.querySelectorAll('#feed-dir-filters .filter-pill').forEach((btn) => {
+      btn.addEventListener('click', () => setFeedDirectionFilter(btn.getAttribute('data-dir')));
+    });
+
+    document.getElementById('btn-filter-active-only')?.addEventListener('click', () => {
+      setFeedActiveOnly(!state.feedActiveOnly);
+    });
+
+    document.getElementById('btn-filter-tf-scope')?.addEventListener('click', () => {
+      setFeedTfScope(!state.feedShowAllTfs);
+    });
+
+    document.getElementById('btn-demo-mode-toggle')?.addEventListener('click', () => {
+      setDemoMode(!state.demoMode);
+    });
+
+    setFeedDirectionFilter('ALL');
+    setFeedActiveOnly(false);
+    setFeedTfScope(false);
+  }
+
+  function setTradingViewEnlarged(enlarge) {
+    const section = document.getElementById('tradingview-chart-section');
+    const btn = document.getElementById('btn-tv-enlarge');
+    const label = document.getElementById('btn-tv-enlarge-label');
+    if (!section || !btn) return;
+
+    state.tvEnlarged = Boolean(enlarge);
+    section.classList.toggle('tv-fullscreen', state.tvEnlarged);
+    document.body.classList.toggle('tv-enlarged-lock', state.tvEnlarged);
+    btn.setAttribute('aria-expanded', state.tvEnlarged ? 'true' : 'false');
+
+    const icon = btn.querySelector('i');
+    if (icon) icon.setAttribute('data-lucide', state.tvEnlarged ? 'minimize-2' : 'maximize-2');
+    if (label) label.textContent = state.tvEnlarged ? 'Exit Full Size' : 'Enlarge';
+
+    if (window.lucide) window.lucide.createIcons();
+
+    // Prompt TradingView `autosize: true` iframe to adapt to the new container height/width
+    setTimeout(() => {
+      window.dispatchEvent(new Event('resize'));
+    }, 60);
+  }
+
+  function initTradingViewControls() {
+    document.getElementById('btn-tv-enlarge')?.addEventListener('click', () => {
+      setTradingViewEnlarged(!state.tvEnlarged);
+    });
+
+    document.querySelectorAll('#tv-fullscreen-tf-pills .btn-tf-sm').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tf = btn.getAttribute('data-tf');
+        if (tf) setTimeframe(tf, true, true);
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && state.tvEnlarged) {
+        setTradingViewEnlarged(false);
+      }
+    });
+  }
+
+  /* ========================================================================
+     9. MULTI-LAYER DATA STREAM UI (Dynamic — Zero Static Mock Text)
      ======================================================================== */
   function updateMacroStreamUI() {
     const m = state.macro || {};
@@ -854,69 +1476,72 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     7. BOTTOM HOMEPAGE: SIGNAL HISTORY (SMC_ENGINE Resolved Trades / BOT_PROVIDER)
+     10. HISTORICAL / PAST SIGNALS LOG (SMC_ENGINE Resolved Trades / BOT_PROVIDER)
      ======================================================================== */
   async function fetchBotHistory() {
     if (!historyBody) return;
     const banner = document.getElementById('history-status-banner');
     const sourceBadge = document.getElementById('history-source-badge');
-    try {
-      const res = await fetch('/api/signals/history?source=AUTO', { signal: AbortSignal.timeout(8000) });
-      const data = await res.json().catch(() => ({}));
 
-      if (!res.ok) {
-        const detail = data?.error || data?.detail || res.statusText;
-        updateHistoryKPIs(null);
-        if (banner) {
-          banner.style.display = 'block';
-          banner.innerHTML = `<div class="http-error-banner"><span>⚠ /api/signals/history HTTP ${res.status}: ${escapeHtml(detail)}</span></div>`;
-        }
-        historyBody.innerHTML = '';
-        showHttpErrorBanner(`/api/signals/history HTTP ${res.status}`, detail);
-        return;
-      }
+    const result = await fetchJsonWithAbort('/api/signals/history?source=AUTO', historyAbortCtrl, 10_000);
+    historyAbortCtrl = result.ctrl;
 
-      const activeSource = data.active_source || data.source || 'SMC_ENGINE';
-      if (sourceBadge) {
-        sourceBadge.textContent = activeSource === 'BOT_PROVIDER'
-          ? 'Source: BOT_PROVIDER (/api/signals/history)'
-          : `Source: SMC_ENGINE • Built-in Resolved Trades${data.open_live_count ? ` (${data.open_live_count} LIVE tracking)` : ''}`;
-      }
+    if (result.aborted) return;
 
-      state.botHistory = Array.isArray(data.history) ? data.history : [];
-      state.botMetrics = data.metrics || null;
-      updateHistoryKPIs(state.botMetrics);
-
-      if (state.botHistory.length === 0) {
-        if (banner) {
-          banner.style.display = 'block';
-          banner.innerHTML = `
-            <div class="bot-history-notice">
-              <strong>${escapeHtml(activeSource)} Signal History Ready</strong> — ${escapeHtml(data.message || 'No closed signals recorded yet.')}
-              ${!data.supabase_configured ? '<br><span style="font-size:11px;color:var(--text-dim);">Set <code>SUPABASE_URL</code> and <code>SUPABASE_SERVICE_ROLE_KEY</code> in Netlify Environment Variables to track &amp; resolve live SMC_ENGINE trades automatically.</span>' : ''}
-            </div>
-          `;
-        }
-        historyBody.innerHTML = `
-          <tr>
-            <td colspan="14" style="text-align:center;color:var(--text-dim);padding:20px;">
-              0 closed ${escapeHtml(activeSource)} trades in Supabase yet.
-            </td>
-          </tr>
-        `;
-        return;
-      }
-
-      if (banner) banner.style.display = 'none';
-      renderBotHistoryRows(state.botHistory);
-    } catch (err) {
+    if (result.error || !result.res) {
       updateHistoryKPIs(null);
       if (banner) {
         banner.style.display = 'block';
-        banner.innerHTML = `<div class="http-error-banner"><span>⚠ Signal History Request Error: ${escapeHtml(err.message)}</span></div>`;
+        banner.innerHTML = `<div class="http-error-banner"><span>⚠ Signal History Request Error: ${escapeHtml(result.error || 'Network error')}</span></div>`;
       }
-      showHttpErrorBanner('/api/signals/history', err.message);
+      return;
     }
+
+    const { res, data } = result;
+    if (!res.ok) {
+      const detail = data?.error || data?.detail || res.statusText;
+      updateHistoryKPIs(null);
+      if (banner) {
+        banner.style.display = 'block';
+        banner.innerHTML = `<div class="http-error-banner"><span>⚠ /api/signals/history HTTP ${res.status}: ${escapeHtml(detail)}</span></div>`;
+      }
+      historyBody.innerHTML = '';
+      return;
+    }
+
+    const activeSource = data.active_source || data.source || 'SMC_ENGINE';
+    if (sourceBadge) {
+      sourceBadge.textContent = activeSource === 'BOT_PROVIDER'
+        ? 'Source: BOT_PROVIDER (/api/signals/history)'
+        : `Source: SMC_ENGINE • Built-in Resolved Trades${data.open_live_count ? ` (${data.open_live_count} LIVE tracking)` : ''}`;
+    }
+
+    state.botHistory = Array.isArray(data.history) ? data.history : [];
+    state.botMetrics = data.metrics || null;
+    updateHistoryKPIs(state.botMetrics);
+
+    if (state.botHistory.length === 0) {
+      if (banner) {
+        banner.style.display = 'block';
+        banner.innerHTML = `
+          <div class="bot-history-notice">
+            <strong>${escapeHtml(activeSource)} Signal History Ready</strong> — ${escapeHtml(data.message || 'No closed signals recorded yet.')}
+            ${!data.supabase_configured ? '<br><span style="font-size:11px;color:var(--text-dim);">Set <code>SUPABASE_URL</code> and <code>SUPABASE_SERVICE_ROLE_KEY</code> in Netlify Environment Variables to track &amp; resolve live SMC_ENGINE trades automatically.</span>' : ''}
+          </div>
+        `;
+      }
+      historyBody.innerHTML = `
+        <tr>
+          <td colspan="14" style="text-align:center;color:var(--text-dim);padding:20px;">
+            0 closed ${escapeHtml(activeSource)} trades in Supabase yet.
+          </td>
+        </tr>
+      `;
+      return;
+    }
+
+    if (banner) banner.style.display = 'none';
+    renderBotHistoryRows(state.botHistory);
   }
 
   function updateHistoryKPIs(m) {
@@ -949,7 +1574,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     rows.forEach((item) => {
       const tr = document.createElement('tr');
-      const isLong = item.direction === 'LONG';
+      const isLong = item.direction === 'LONG' || item.direction === 'BUY';
       const status = String(item.status || 'CLOSED');
       const pipsNum = item.pips_result != null ? Number(item.pips_result) : null;
       const isWin = status.startsWith('HIT_TP') || (pipsNum != null && pipsNum > 0);
@@ -966,8 +1591,11 @@ document.addEventListener('DOMContentLoaded', () => {
         <td class="font-mono" style="color:var(--text-dim);font-size:11px;">${escapeHtml(item.id)}</td>
         <td class="font-mono ts-cell">${formatUtcTimestamp(item.opened_at)}</td>
         <td class="font-mono ts-cell ${isOpen ? 'text-gold' : ''}">${item.closed_at ? formatUtcTimestamp(item.closed_at) : (isOpen ? 'OPEN' : '—')}</td>
-        <td><span class="status-badge ${isLong ? 'badge-win' : 'badge-gold'}">${isLong ? '▲ LONG' : '▼ SHORT'}</span></td>
-        <td><span class="sig-strategy-tag" style="font-size:10px;">${escapeHtml(item.strategy)}</span></td>
+        <td><span class="status-badge ${isLong ? 'badge-win' : 'badge-gold'}">${isLong ? '▲ BUY' : '▼ SELL'}</span></td>
+        <td>
+          <span class="sig-strategy-tag" style="font-size:10px;">${escapeHtml(item.strategy)}</span>
+          ${item.timeframe ? `<span class="hist-tf-tag">${escapeHtml(item.timeframe)}</span>` : ''}
+        </td>
         <td class="font-mono">${formatPrice(item.entry_price)}</td>
         <td class="text-ruby font-mono">${formatPrice(item.stop_loss)}</td>
         <td class="text-gold font-mono">${formatPrice(item.tp2 ?? item.tp1)}</td>
@@ -998,7 +1626,7 @@ document.addEventListener('DOMContentLoaded', () => {
               <div class="trade-arrow">→</div>
               <div class="trade-marker marker-exit" style="color:${pnlColor};"><span class="marker-dot" style="background:${pnlColor};"></span><span>CLOSE/TARGET: ${formatPrice(exitPrice)}</span></div>
             </div>
-            <div class="trade-reason" style="font-size:11px;color:var(--text-secondary);margin-top:6px;font-style:italic;">"${escapeHtml(item.reason || 'Signal Provider Bot Execution')}"</div>
+            <div class="trade-reason" style="font-size:11px;color:var(--text-secondary);margin-top:6px;font-style:italic;">"${escapeHtml(item.reason || 'Signal Engine Execution')}"</div>
           </div>
         </td>
       `;
@@ -1016,7 +1644,7 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   /* ========================================================================
-     8. LIGHTWEIGHT CHARTS SMC OVERLAY ENGINE
+     11. LIGHTWEIGHT CHARTS SMC OVERLAY ENGINE
      ======================================================================== */
   function computeClientEMASeries(candles, period) {
     if (!Array.isArray(candles) || candles.length < period) return [];
@@ -1259,8 +1887,48 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     9. NAVIGATION & URL SYNC
+     12. BI-DIRECTIONAL NAVIGATION, TIMEFRAME SYNC & POLLING SCHEDULER
      ======================================================================== */
+  function restartPollingTimers() {
+    if (spotPollTimerId) clearInterval(spotPollTimerId);
+    if (signalsPollTimerId) clearInterval(signalsPollTimerId);
+    if (historyPollTimerId) clearInterval(historyPollTimerId);
+
+    const sigInterval = state.pollIntervalMs || POLL_INTERVAL_BY_TF[state.timeframe] || 30_000;
+    const spotInterval = Math.min(15_000, sigInterval);
+
+    spotPollTimerId = setInterval(() => {
+      if (!state.demoMode) fetchSpotAndCandles(state.timeframe);
+    }, spotInterval);
+
+    signalsPollTimerId = setInterval(() => {
+      if (!state.demoMode) fetchLiveSignals({ forceRefresh: false, showSkeleton: false });
+    }, sigInterval);
+
+    historyPollTimerId = setInterval(() => {
+      fetchBotHistory();
+    }, 60_000);
+  }
+
+  function startHealthTickLoop() {
+    if (healthTickTimerId) clearInterval(healthTickTimerId);
+    const tick = () => {
+      updateSessionBadge();
+      updateChartDataLabel();
+
+      if (!state.demoMode && state.feedState === 'LIVE' && state.lastSignalsSyncAt) {
+        const ageMs = Date.now() - state.lastSignalsSyncAt;
+        if (ageMs > 2 * state.pollIntervalMs) {
+          state.feedState = 'STALE';
+          renderFeedStateBanner();
+        }
+      }
+      updateFeedHealthUI();
+    };
+    tick();
+    healthTickTimerId = setInterval(tick, 1000);
+  }
+
   function switchTab(target, updateUrl = true) {
     const tabBtn = document.querySelector(`.nav-tab[data-tab="${target}"]`);
     const content = document.getElementById(`tab-${target}`);
@@ -1290,13 +1958,34 @@ document.addEventListener('DOMContentLoaded', () => {
     savePersistence();
   }
 
-  function setTimeframe(tf, updateUrl = true, fetchImmediately = true) {
-    if (!VALID_TFS.includes(tf)) return;
-    document.querySelectorAll('#chart-tf-buttons .btn-tf').forEach((b) => {
-      b.classList.toggle('active', b.getAttribute('data-tf') === tf);
-    });
-    state.timeframe = tf;
+  function setTimeframe(rawTf, updateUrl = true, fetchImmediately = true) {
+    const upper = String(rawTf || DEFAULT_TF).trim().toUpperCase();
+    const tf = VALID_TFS.includes(upper) ? upper : DEFAULT_TF;
 
+    // 1. Update internal timeframe & polling cadence
+    state.timeframe = tf;
+    state.pollIntervalMs = POLL_INTERVAL_BY_TF[tf] || 30_000;
+    state.feedShowAllTfs = false;
+
+    // 2. Sync ALL Timeframe Switcher Pills (Sticky Control Bar + TV Fullscreen + LW Overlay)
+    document.querySelectorAll('#sticky-tf-switcher .tf-pill, #tv-fullscreen-tf-pills .btn-tf-sm, #chart-tf-buttons .btn-tf').forEach((btn) => {
+      const active = btn.getAttribute('data-tf') === tf;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
+    // 3. Sync Live Signals Feed filter state UI
+    const feedTfEl = document.getElementById('feed-tf-indicator');
+    if (feedTfEl) feedTfEl.textContent = tf;
+    const scopeBtn = document.getElementById('btn-filter-tf-scope');
+    if (scopeBtn) {
+      scopeBtn.classList.add('active');
+      scopeBtn.setAttribute('aria-pressed', 'false');
+    }
+    const scopeLbl = document.getElementById('feed-tf-scope-label');
+    if (scopeLbl) scopeLbl.textContent = `TF: ${tf}`;
+
+    // 4. Sync TradingView widget `interval` property
     if (window.updateTVInterval) {
       try { window.updateTVInterval(tf); } catch (_) {}
     }
@@ -1305,43 +1994,46 @@ document.addEventListener('DOMContentLoaded', () => {
 
     savePersistence();
 
+    // 5. Sync URL hash (`#terminal?tf=<TF>`)
     if (updateUrl) {
       const newHash = `#${state.currentTab || 'terminal'}?tf=${tf}`;
       if (window.location.hash !== newHash) history.replaceState(null, '', newHash);
     }
 
     if (fetchImmediately) {
-      fetchSpotAndCandles(tf).then(() => fetchLiveSignals());
+      restartPollingTimers();
+      if (state.demoMode) {
+        setDemoMode(true);
+      } else {
+        transitionFeedState('LOADING', { errorMessage: null });
+        Promise.all([
+          fetchSpotAndCandles(tf, { forceRefresh: false }),
+          fetchLiveSignals({ forceRefresh: false, showSkeleton: true }),
+        ]);
+      }
     }
   }
 
   function syncFromUrl(fetchImmediately = false) {
-    const rawHash = (window.location.hash || '').replace('#', '');
-    let tabName = null;
-    let tfVal = null;
+    const parsed = parseHashRoute();
+    switchTab(parsed.route, false);
 
-    if (rawHash) {
-      const [tabPart, queryPart] = rawHash.split('?');
-      if (tabPart && document.getElementById(`tab-${tabPart}`)) tabName = tabPart;
-      if (queryPart) tfVal = new URLSearchParams(queryPart).get('tf');
-    } else if (window.location.search) {
-      const params = new URLSearchParams(window.location.search);
-      const t = params.get('tab');
-      if (t && document.getElementById(`tab-${t}`)) tabName = t;
-      tfVal = params.get('tf');
+    // Explicitly prefer valid hash ?tf=, otherwise fallback M5 (per spec)
+    const targetTf = parsed.tfWasValid ? parsed.tf : DEFAULT_TF;
+    const canonicalHash = `#${parsed.route}?tf=${targetTf}`;
+    if (window.location.hash !== canonicalHash) {
+      history.replaceState(null, '', canonicalHash);
     }
-
-    if (tabName) switchTab(tabName, false);
-    if (tfVal && VALID_TFS.includes(tfVal.toUpperCase())) {
-      setTimeframe(tfVal.toUpperCase(), false, fetchImmediately);
-    } else {
-      setTimeframe(state.timeframe, false, fetchImmediately);
-    }
+    setTimeframe(targetTf, false, fetchImmediately);
   }
 
   function initNavigation() {
     navTabs.forEach((tab) => {
       tab.addEventListener('click', () => switchTab(tab.getAttribute('data-tab'), true));
+    });
+
+    document.querySelectorAll('#sticky-tf-switcher .tf-pill').forEach((btn) => {
+      btn.addEventListener('click', () => setTimeframe(btn.getAttribute('data-tf'), true, true));
     });
 
     document.querySelectorAll('#chart-tf-buttons .btn-tf').forEach((btn) => {
@@ -1367,7 +2059,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     10. KILLZONE, SILVER BULLET, AMD & NEWS CALENDAR (Live UTC Clocks)
+     13. KILLZONE, SILVER BULLET, AMD & NEWS CALENDAR (Live UTC Clocks)
      ======================================================================== */
   function buildUpcomingNewsSchedule() {
     const now = Date.now();
@@ -1638,7 +2330,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     11. INFERENCE SIMULATOR & RISK CALCULATOR
+     14. INFERENCE SIMULATOR & RISK CALCULATOR
      ======================================================================== */
   function initSimulator() {
     const inputs = {
@@ -1802,7 +2494,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     12. ACTION BUTTONS & BLUEPRINT JSON PREVIEW
+     15. ACTION BUTTONS & BLUEPRINT JSON PREVIEW
      ======================================================================== */
   function updateBlueprintJsonPreview(livePayload) {
     const el = document.getElementById('json-preview-content');
@@ -1821,35 +2513,58 @@ document.addEventListener('DOMContentLoaded', () => {
     el.textContent = JSON.stringify(preview, null, 2);
   }
 
-  function initActionButtons() {
-    const btnRefresh = document.getElementById('btn-refresh-signal');
-    if (btnRefresh) {
-      btnRefresh.addEventListener('click', async function () {
-        this.innerHTML = '<i data-lucide="loader" class="spin"></i> Scanning...';
-        this.disabled = true;
-        if (window.lucide) window.lucide.createIcons();
-
-        await fetchSpotAndCandles(state.timeframe, { forceRefresh: true });
-        await fetchLiveSignals({ forceRefresh: true });
-
-        this.innerHTML = '<i data-lucide="rotate-cw"></i> Run Inference';
-        this.disabled = false;
-        if (window.lucide) window.lucide.createIcons();
-
-        if (state.goldPrice) {
-          showNotification(`Live scan updated at ${formatPrice(state.goldPrice)} (${state.liveSignals.length} live, ${state.futureSetups.length} future)`);
-        }
-      });
+  async function triggerFullRefresh() {
+    if (state.demoMode) {
+      setDemoMode(false);
+      return;
     }
+
+    const navBtn = document.getElementById('btn-refresh-signal');
+    const stickyBtn = document.getElementById('btn-manual-refresh');
+
+    if (navBtn) {
+      navBtn.innerHTML = '<i data-lucide="loader" class="spin"></i> Scanning...';
+      navBtn.disabled = true;
+    }
+    if (stickyBtn) {
+      stickyBtn.classList.add('is-spinning');
+      stickyBtn.disabled = true;
+    }
+    if (window.lucide) window.lucide.createIcons();
+
+    restartPollingTimers();
+    await Promise.all([
+      fetchSpotAndCandles(state.timeframe, { forceRefresh: true }),
+      fetchLiveSignals({ forceRefresh: true, showSkeleton: state.allSignals.length === 0 }),
+    ]);
+
+    if (navBtn) {
+      navBtn.innerHTML = '<i data-lucide="rotate-cw"></i> Run Inference';
+      navBtn.disabled = false;
+    }
+    if (stickyBtn) {
+      stickyBtn.classList.remove('is-spinning');
+      stickyBtn.disabled = false;
+    }
+    if (window.lucide) window.lucide.createIcons();
+
+    if (state.goldPrice && state.feedState === 'LIVE') {
+      showNotification(`Synced ${state.timeframe} at ${formatPrice(state.goldPrice)} (${state.liveSignals.length} live, ${state.futureSetups.length} future)`);
+    }
+  }
+
+  function initActionButtons() {
+    document.getElementById('btn-refresh-signal')?.addEventListener('click', triggerFullRefresh);
+    document.getElementById('btn-manual-refresh')?.addEventListener('click', triggerFullRefresh);
 
     document.getElementById('btn-quick-signal')?.addEventListener('click', () => {
       switchTab('terminal', true);
       setTimeout(() => {
-        const feedEl = document.getElementById('signal-feed-list');
-        if (feedEl) {
-          feedEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          feedEl.style.boxShadow = '0 0 24px rgba(245, 194, 66, 0.6)';
-          setTimeout(() => { feedEl.style.boxShadow = ''; }, 1000);
+        const feedSection = document.getElementById('live-signals-section') || document.getElementById('signal-feed-list');
+        if (feedSection) {
+          feedSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          feedSection.style.boxShadow = '0 0 24px rgba(245, 194, 66, 0.45)';
+          setTimeout(() => { feedSection.style.boxShadow = ''; }, 1000);
         }
       }, 100);
     });
@@ -1887,7 +2602,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     13. USER MARKED LEVELS & DRAWINGS (/api/drawings)
+     16. USER MARKED LEVELS & DRAWINGS (/api/drawings)
      ======================================================================== */
   async function loadDrawingsFromBackend() {
     try {
@@ -2043,17 +2758,18 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     14. SAFE BOOT SEQUENCE (Executed last after all declarations)
+     17. SAFE BOOT SEQUENCE (Executed last after all declarations)
      ======================================================================== */
   async function boot() {
     if (window.lucide) {
       try { window.lucide.createIcons(); } catch (_) {}
     }
 
-    injectDisclaimerBanner();
     initPersistence();
     initLightweightChart();
     initNavigation();
+    initFeedFilterControls();
+    initTradingViewControls();
     initKillzoneTimer();
     initSilverBulletClock();
     initAMDPhase();
@@ -2063,19 +2779,18 @@ document.addEventListener('DOMContentLoaded', () => {
     initActionButtons();
     initUserDrawingsUI();
 
-    // Parallel initial data load from serverless APIs
+    startHealthTickLoop();
+    transitionFeedState('LOADING', { errorMessage: null });
+
     await Promise.all([
-      fetchSpotAndCandles(state.timeframe).then(() => fetchLiveSignals()),
+      fetchSpotAndCandles(state.timeframe, { forceRefresh: false }),
+      fetchLiveSignals({ forceRefresh: false, showSkeleton: true }),
       fetchBotHistory(),
       loadDrawingsFromBackend(),
     ]);
 
-    // Recurring real-time polls (protected by 30s server cache)
-    spotPollTimerId = setInterval(() => fetchSpotAndCandles(state.timeframe), 15_000);
-    signalsPollTimerId = setInterval(() => fetchLiveSignals(), 30_000);
-    historyPollTimerId = setInterval(() => fetchBotHistory(), 60_000);
-
-    console.log('[MANUS MAX AI 6.0] Booted cleanly with live /api/spot, /api/signals/live, and /api/signals/history bindings.');
+    restartPollingTimers();
+    console.log('[MANUS MAX AI 6.0] Booted with parseHashRoute(), AbortController polling, 2-col card grid, and TV enlarge.');
   }
 
   boot();

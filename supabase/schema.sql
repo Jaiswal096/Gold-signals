@@ -82,7 +82,7 @@ CREATE TABLE IF NOT EXISTS public.signals (
   ),
   pair TEXT NOT NULL DEFAULT 'XAU/USD',
   direction TEXT NOT NULL CHECK (direction IN ('LONG', 'SHORT')),
-  timeframe TEXT NOT NULL CHECK (timeframe IN ('M5', 'M15', 'H1', 'H4', 'D1')),
+  timeframe TEXT NOT NULL CHECK (timeframe IN ('M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1')),
   strategy TEXT NOT NULL,                   -- e.g. 'EMA_9_15_SMC', 'ICT_SilverBullet', 'BOT_SIGNAL'
   entry_price NUMERIC(10, 2) NOT NULL,
   stop_loss NUMERIC(10, 2) NOT NULL,

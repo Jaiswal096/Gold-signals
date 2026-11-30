@@ -69,7 +69,14 @@ export async function syncSmcLifecycle({ scanResult, m5Candles = [], spot = null
   const rowsToUpsert = [...newLiveToInsert, ...scanResult.future_setups];
   let upsertedCount = 0;
   if (rowsToUpsert.length > 0) {
-    const up = await upsertSignals(rowsToUpsert);
+    let up = await upsertSignals(rowsToUpsert);
+    if (!up.ok && up.status === 400) {
+      // Graceful fallback if live Supabase schema hasn't run M1/M30 CHECK migration yet
+      const legacySafeRows = rowsToUpsert.filter((r) => !['M1', 'M30'].includes(r.timeframe));
+      if (legacySafeRows.length > 0 && legacySafeRows.length < rowsToUpsert.length) {
+        up = await upsertSignals(legacySafeRows);
+      }
+    }
     if (up.ok && Array.isArray(up.data)) upsertedCount = up.data.length;
   }
 

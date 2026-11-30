@@ -15,7 +15,7 @@ export const config = {
 
 export default async () => {
   try {
-    const ohlcvByTf = await fetchMultiTfOhlcv(['M5', 'M15', 'H1', 'H4']);
+    const ohlcvByTf = await fetchMultiTfOhlcv(['M1', 'M5', 'M15', 'M30', 'H1', 'H4']);
     const tfs = Object.keys(ohlcvByTf);
     if (tfs.length === 0) {
       return Response.json(

@@ -6,7 +6,7 @@
 import { querySignals, upsertSignals, getSupabaseConfig } from './supabase.mjs';
 
 const VALID_DIRECTIONS = new Set(['LONG', 'SHORT']);
-const VALID_TF = new Set(['M5', 'M15', 'H1', 'H4', 'D1']);
+const VALID_TF = new Set(['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']);
 const VALID_STATUSES = new Set([
   'FUTURE_SETUP',
   'LIVE',
@@ -45,14 +45,16 @@ function normalizeDirection(rawDir) {
 }
 
 function normalizeTimeframe(rawTf) {
-  const tf = String(rawTf || 'M15').trim().toUpperCase();
+  const tf = String(rawTf || 'M5').trim().toUpperCase();
   if (VALID_TF.has(tf)) return tf;
+  if (tf === '1M' || tf === '1MIN') return 'M1';
   if (tf === '5M' || tf === '5MIN') return 'M5';
   if (tf === '15M' || tf === '15MIN') return 'M15';
+  if (tf === '30M' || tf === '30MIN') return 'M30';
   if (tf === '60M' || tf === '1H' || tf === '1HR') return 'H1';
   if (tf === '240M' || tf === '4H' || tf === '4HR') return 'H4';
   if (tf === '1D' || tf === 'DAY') return 'D1';
-  return 'M15';
+  return 'M5';
 }
 
 /**
