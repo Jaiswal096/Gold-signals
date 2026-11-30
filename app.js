@@ -2780,79 +2780,192 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /**
-   * Pure institutional position sizing & SL/TP engine.
-   * Never fabricates silent fallback numbers when balance, risk %, entry, or SL are invalid.
+   * Broker-grade XAU/USD Risk, Lot Flooring & Net Profit Engine.
+   * Implements RiskInput -> floor to lotStep after spread + commission,
+   * directional SL/TP validation, margin utilization %, and net/gross TP projections.
    */
-  function computeRiskLevels({ balance, riskPct, entry, sl, direction = 'BUY', rrTarget = 4 }) {
-    const dir = String(direction || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
-    const b = toFiniteNumber(balance);
-    const rp = toFiniteNumber(riskPct);
-    const en = toFiniteNumber(entry);
-    const stop = toFiniteNumber(sl);
-    const rr = toFiniteNumber(rrTarget);
+  function calculateXauRisk(input = {}) {
+    const direction = String(input.direction || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+    const balance = toFiniteNumber(input.balance) ?? 0;
+    const riskPercent = toFiniteNumber(input.riskPercent) ?? 0;
+    const entry = toFiniteNumber(input.entry) ?? 0;
+    const stopLoss = toFiniteNumber(input.stopLoss) ?? 0;
+    const tp1 = toFiniteNumber(input.tp1);
+    const tp2 = toFiniteNumber(input.tp2);
+    const tp3 = toFiniteNumber(input.tp3);
+    const contractSize = toFiniteNumber(input.contractSize) ?? 100;
+    const lotStep = toFiniteNumber(input.lotStep) ?? 0.01;
+    const spreadUsd = toFiniteNumber(input.spreadUsd) ?? 0.25;
+    const commissionPerLot = toFiniteNumber(input.commissionPerLot) ?? 0;
+    const leverage = toFiniteNumber(input.leverage) ?? 100;
 
-    if (b === null || b <= 0) {
-      return { valid: false, error: 'Account Balance must be a positive USD value (> $0).', riskAmt: null, direction: dir };
+    // 1. Directional & Domain Validation
+    if (balance <= 0 || entry <= 0 || stopLoss <= 0 || riskPercent <= 0) {
+      return { valid: false, error: 'Balance, Risk %, Entry, and Stop Loss must be positive numbers.' };
     }
-    if (rp === null || rp <= 0 || rp > 25) {
-      return { valid: false, error: 'Risk Per Trade must be between 0.05% and 25%.', riskAmt: null, direction: dir };
+    if (contractSize <= 0 || lotStep <= 0 || spreadUsd < 0 || commissionPerLot < 0 || leverage < 0) {
+      return { valid: false, error: 'Contract Size and Lot Step must be > 0; Spread, Commission, and Leverage cannot be negative.' };
     }
-    const riskAmt = b * (rp / 100);
+    if (direction === 'BUY' && stopLoss >= entry) {
+      return { valid: false, error: 'For a BUY setup, Stop Loss must be below Entry price.' };
+    }
+    if (direction === 'SELL' && stopLoss <= entry) {
+      return { valid: false, error: 'For a SELL setup, Stop Loss must be above Entry price.' };
+    }
+    for (const [idx, tpVal] of [[1, tp1], [2, tp2], [3, tp3]]) {
+      if (tpVal !== null && tpVal > 0) {
+        if (direction === 'BUY' && tpVal <= entry) {
+          return {
+            valid: false,
+            error: idx === 1
+              ? 'For a BUY setup, Take Profit must be above Entry price.'
+              : `For a BUY setup, Take Profit ${idx} must be above Entry price.`,
+          };
+        }
+        if (direction === 'SELL' && tpVal >= entry) {
+          return {
+            valid: false,
+            error: idx === 1
+              ? 'For a SELL setup, Take Profit must be below Entry price.'
+              : `For a SELL setup, Take Profit ${idx} must be below Entry price.`,
+          };
+        }
+      }
+    }
 
-    if (en === null || en <= 0) {
-      return { valid: false, error: 'Enter a valid Entry Price (> 0) or click "Sync Spot".', riskAmt, direction: dir };
-    }
-    if (stop === null || stop <= 0) {
-      return { valid: false, error: 'Enter a valid Stop Loss Price (> 0) or click "Auto 1.5×ATR SL".', riskAmt, direction: dir };
-    }
-    if (Math.abs(en - stop) < 0.01) {
-      return { valid: false, error: 'Stop Loss cannot equal Entry Price (risk distance must be ≥ $0.01).', riskAmt, direction: dir };
-    }
-    if (dir === 'BUY' && stop >= en) {
+    // 2. Core Gold Math (Measure in exact USD/oz price distance to prevent $0.01 vs $0.10 pip ambiguity)
+    const riskBudgetUsd = balance * (riskPercent / 100);
+    const slDistanceUsd = Math.abs(entry - stopLoss);
+    const slPoints001 = Math.round(slDistanceUsd * 100); // $0.01 = 1 MT5 point
+    const slPips010 = +(slDistanceUsd * 10).toFixed(1); // $0.10 = 1 classic gold pip
+
+    // Risk cost per 1.00 standard lot (including spread + round-trip commission)
+    const stopLossPerLot = slDistanceUsd * contractSize;
+    const spreadCostPerLot = spreadUsd * contractSize;
+    const totalRiskPerLot = stopLossPerLot + spreadCostPerLot + commissionPerLot;
+
+    // Always FLOOR down to broker volume step so planned stop-out never exceeds risk budget
+    const rawLots = riskBudgetUsd / totalRiskPerLot;
+    const lots = Math.floor((rawLots + 1e-9) / lotStep) * lotStep;
+    const stepDecimals = (String(lotStep).split('.')[1] || '').length;
+    const roundedLots = Number(lots.toFixed(Math.max(2, stepDecimals)));
+
+    const belowMinLot = roundedLots < lotStep;
+    const actualRiskUsd = roundedLots * totalRiskPerLot;
+    const actualRiskPct = (actualRiskUsd / balance) * 100;
+    const ouncesControlled = roundedLots * contractSize;
+    const valuePerDollarMove = ouncesControlled; // $1 move = $100 per 1.00 lot
+
+    // Margin required
+    const positionNotional = entry * ouncesControlled;
+    const requiredMargin = leverage > 0 ? positionNotional / leverage : positionNotional;
+    const marginPctOfBalance = (requiredMargin / balance) * 100;
+
+    // Helper for TP projections (net of spread + commission)
+    const calcTp = (tpPrice) => {
+      if (tpPrice === null || tpPrice === undefined || tpPrice <= 0) return null;
+      const rewardDistUsd = direction === 'BUY' ? tpPrice - entry : entry - tpPrice;
+      if (rewardDistUsd <= 0) return null;
+      const grossProfitUsd = rewardDistUsd * ouncesControlled;
+      const netProfitUsd = grossProfitUsd - (roundedLots * (spreadCostPerLot + commissionPerLot));
+      const rrRatio = rewardDistUsd / slDistanceUsd;
       return {
-        valid: false,
-        error: `Direction mismatch: BUY setups require Stop Loss ($${stop.toFixed(2)}) strictly below Entry ($${en.toFixed(2)}).`,
-        riskAmt,
-        direction: dir,
+        price: tpPrice,
+        distanceUsd: +rewardDistUsd.toFixed(2),
+        points: Math.round(rewardDistUsd * 100),
+        grossProfitUsd: +grossProfitUsd.toFixed(2),
+        netProfitUsd: +netProfitUsd.toFixed(2),
+        rr: +rrRatio.toFixed(2),
       };
-    }
-    if (dir === 'SELL' && stop <= en) {
-      return {
-        valid: false,
-        error: `Direction mismatch: SELL setups require Stop Loss ($${stop.toFixed(2)}) strictly above Entry ($${en.toFixed(2)}).`,
-        riskAmt,
-        direction: dir,
-      };
-    }
-
-    const targetRr = rr !== null && rr >= 2 ? rr : 4;
-    const priceDist = Math.abs(en - stop);
-    const pipsDist = priceDist * 10;
-    const lots = riskAmt / (priceDist * 100);
-    const ounces = lots * 100;
-    const isBuy = dir === 'BUY';
-    const tp1 = isBuy ? en + priceDist * 2 : en - priceDist * 2;
-    const tp2 = isBuy ? en + priceDist * targetRr : en - priceDist * targetRr;
-    const tp3RR = Math.min(10, targetRr * 2);
-    const tp3 = isBuy ? en + priceDist * tp3RR : en - priceDist * tp3RR;
+    };
 
     return {
       valid: true,
-      error: null,
+      direction,
+      belowMinLot,
+      warning: belowMinLot
+        ? `Risk budget ($${riskBudgetUsd.toFixed(2)}) is too small for the minimum ${lotStep} lot with a $${slDistanceUsd.toFixed(2)} stop. Reduce SL distance or increase risk budget.`
+        : (marginPctOfBalance > 50 ? 'High margin utilization (>50% of balance). Consider lowering lot size.' : null),
+      lots: roundedLots,
+      ouncesControlled: +ouncesControlled.toFixed(2),
+      valuePerDollarMove: +valuePerDollarMove.toFixed(2),
+      slDistanceUsd: +slDistanceUsd.toFixed(2),
+      slPoints001,
+      slPips010,
+      riskBudgetUsd: +riskBudgetUsd.toFixed(2),
+      actualRiskUsd: +actualRiskUsd.toFixed(2),
+      actualRiskPct: +actualRiskPct.toFixed(2),
+      tradingCostsUsd: +(roundedLots * (spreadCostPerLot + commissionPerLot)).toFixed(2),
+      requiredMargin: +requiredMargin.toFixed(2),
+      marginPctOfBalance: +marginPctOfBalance.toFixed(1),
+      tp1: calcTp(tp1),
+      tp2: calcTp(tp2),
+      tp3: calcTp(tp3),
+    };
+  }
+  window.calculateXauRisk = calculateXauRisk;
+
+  /**
+   * Wrapper keeping backward compatibility for RR-derived callers while using calculateXauRisk.
+   */
+  function computeRiskLevels({
+    balance, riskPct, entry, sl, direction = 'BUY', rrTarget = 4,
+    contractSize = 100, lotStep = 0.01, spreadUsd = 0, commissionPerLot = 0, leverage = 100,
+  }) {
+    const dir = String(direction || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+    const en = toFiniteNumber(entry);
+    const stop = toFiniteNumber(sl);
+    const rr = toFiniteNumber(rrTarget);
+    const targetRr = rr !== null && rr >= 2 ? rr : 4;
+    const tp3RR = Math.min(10, targetRr * 2);
+
+    let tp1;
+    let tp2;
+    let tp3;
+    if (en !== null && en > 0 && stop !== null && stop > 0 && Math.abs(en - stop) > 0) {
+      const dist = Math.abs(en - stop);
+      const isBuy = dir === 'BUY';
+      tp1 = isBuy ? en + dist * 2 : en - dist * 2;
+      tp2 = isBuy ? en + dist * targetRr : en - dist * targetRr;
+      tp3 = isBuy ? en + dist * tp3RR : en - dist * tp3RR;
+    }
+
+    const res = calculateXauRisk({
       direction: dir,
-      riskAmt,
-      lots,
-      ounces,
-      priceDist,
-      pipsDist,
-      rrTarget: targetRr,
-      tp3RR,
+      balance,
+      riskPercent: riskPct,
+      entry,
+      stopLoss: sl,
       tp1,
       tp2,
       tp3,
-      tp1Usd: riskAmt * 2,
-      tp2Usd: riskAmt * targetRr,
-      tp3Usd: riskAmt * tp3RR,
+      contractSize,
+      lotStep,
+      spreadUsd,
+      commissionPerLot,
+      leverage,
+    });
+
+    if (!res.valid) {
+      const b = toFiniteNumber(balance);
+      const rp = toFiniteNumber(riskPct);
+      return { valid: false, error: res.error, riskAmt: b > 0 && rp > 0 ? b * (rp / 100) : null, direction: dir };
+    }
+
+    return {
+      ...res,
+      riskAmt: res.riskBudgetUsd,
+      ounces: res.ouncesControlled,
+      priceDist: res.slDistanceUsd,
+      pipsDist: res.slPips010,
+      rrTarget: targetRr,
+      tp3RR,
+      tp1Price: res.tp1?.price ?? tp1,
+      tp2Price: res.tp2?.price ?? tp2,
+      tp3Price: res.tp3?.price ?? tp3,
+      tp1Usd: res.tp1?.netProfitUsd ?? 0,
+      tp2Usd: res.tp2?.netProfitUsd ?? 0,
+      tp3Usd: res.tp3?.netProfitUsd ?? 0,
     };
   }
   window.computeRiskLevels = computeRiskLevels;
@@ -2862,6 +2975,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const slEl = document.getElementById('calc-sl');
     const atrEl = document.getElementById('calc-atr');
     const rrEl = document.getElementById('calc-rr-target');
+    const tp1El = document.getElementById('calc-tp1');
+    const tp2El = document.getElementById('calc-tp2');
+    const tp3El = document.getElementById('calc-tp3');
     if (!entryEl || !slEl) return;
 
     const sig = preferSignal ? (state.signal || state.futureSetups[0]) : null;
@@ -2879,6 +2995,16 @@ document.addEventListener('DOMContentLoaded', () => {
       if (canFillEntry) entryEl.value = Number(sig.entry).toFixed(2);
       if (canFillSl) slEl.value = Number(sig.stopLoss).toFixed(2);
       if (atrEl && (forceOverwrite || !atrEl.value)) atrEl.value = atr.toFixed(2);
+
+      const getTp = (lvl) => sig.takeProfits?.find((t) => t.level === lvl)?.price ?? sig[`tp${lvl}`] ?? null;
+      const t1 = getTp(1);
+      const t2 = getTp(2);
+      const t3 = getTp(3);
+      if (forceOverwrite) {
+        if (tp1El) tp1El.value = t1 != null ? Number(t1).toFixed(2) : '';
+        if (tp2El) tp2El.value = t2 != null ? Number(t2).toFixed(2) : '';
+        if (tp3El) tp3El.value = t3 != null ? Number(t3).toFixed(2) : '';
+      }
       state.calcSeeded = true;
     } else if (Number.isFinite(Number(state.goldPrice)) && Number(state.goldPrice) > 0) {
       const spot = Number(state.goldPrice);
@@ -2887,6 +3013,11 @@ document.addEventListener('DOMContentLoaded', () => {
       if (canFillEntry) entryEl.value = spot.toFixed(2);
       if (canFillSl) slEl.value = (isSell ? spot + atr * mult : spot - atr * mult).toFixed(2);
       if (atrEl && (forceOverwrite || !atrEl.value)) atrEl.value = atr.toFixed(2);
+      if (forceOverwrite) {
+        if (tp1El) tp1El.value = '';
+        if (tp2El) tp2El.value = '';
+        if (tp3El) tp3El.value = '';
+      }
       state.calcSeeded = true;
     }
 
@@ -2914,6 +3045,14 @@ document.addEventListener('DOMContentLoaded', () => {
       sl: document.getElementById('calc-sl'),
       atr: document.getElementById('calc-atr'),
       rrTarget: document.getElementById('calc-rr-target'),
+      tp1: document.getElementById('calc-tp1'),
+      tp2: document.getElementById('calc-tp2'),
+      tp3: document.getElementById('calc-tp3'),
+      contractSize: document.getElementById('calc-contract-size'),
+      lotStep: document.getElementById('calc-lot-step'),
+      leverage: document.getElementById('calc-leverage'),
+      spread: document.getElementById('calc-spread'),
+      commission: document.getElementById('calc-commission'),
     };
     if (!fields.balance) return;
 
@@ -2923,6 +3062,7 @@ document.addEventListener('DOMContentLoaded', () => {
     };
 
     const bannerEl = document.getElementById('calc-validation-banner');
+    const warningEl = document.getElementById('calc-warning-banner');
     const dirStatusEl = document.getElementById('calc-dir-status-badge');
     const buyBtn = document.getElementById('calc-dir-buy');
     const sellBtn = document.getElementById('calc-dir-sell');
@@ -2962,34 +3102,88 @@ document.addEventListener('DOMContentLoaded', () => {
           if (norm === 'BUY' && st > en) fields.sl.value = (en - dist).toFixed(2);
           else if (norm === 'SELL' && st < en) fields.sl.value = (en + dist).toFixed(2);
         }
+        // Clear custom TP overrides when user flips direction so Auto RR mirrors symmetrically
+        if (fields.tp1) fields.tp1.value = '';
+        if (fields.tp2) fields.tp2.value = '';
+        if (fields.tp3) fields.tp3.value = '';
       }
 
       if (recalc) calc();
     };
 
+    const clearAllOutputs = () => {
+      [
+        'out-lots', 'out-ounces', 'out-pips', 'out-dist-usd',
+        'out-tp1', 'out-tp1-sub', 'out-tp2', 'out-tp2-sub',
+        'out-tp3', 'out-tp3-sub', 'out-reward-usd', 'out-reward-sub',
+        'out-actual-risk', 'out-trading-costs', 'out-required-margin', 'out-margin-pct',
+      ].forEach((id) => set(id, '—'));
+    };
+
+    const formatSignedUsd = (v) => `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
+
     const calc = () => {
       syncRiskPresetPills();
-      const res = computeRiskLevels({
-        balance: fields.balance.value,
-        riskPct: fields.riskPct.value,
-        entry: fields.entry.value,
-        sl: fields.sl.value,
-        direction: state.calcDirection,
-        rrTarget: fields.rrTarget?.value || '4',
-      });
+      const bal = toFiniteNumber(fields.balance.value);
+      const rPct = toFiniteNumber(fields.riskPct.value);
+      const budgetPreview = bal > 0 && rPct > 0 ? bal * (rPct / 100) : null;
+      set('calc-risk-amount', budgetPreview !== null ? `$${budgetPreview.toFixed(2)}` : '—');
 
-      set('calc-risk-amount', res.riskAmt !== null ? `$${res.riskAmt.toFixed(2)}` : '—');
+      const en = toFiniteNumber(fields.entry.value);
+      const st = toFiniteNumber(fields.sl.value);
+      const targetRr = toFiniteNumber(fields.rrTarget?.value) || 4;
+      const tp3Rr = Math.min(10, targetRr * 2);
+      const isBuy = state.calcDirection === 'BUY';
+
+      // Derive auto-RR TPs when entry & stop are valid and custom override is blank
+      let tp1Input = toFiniteNumber(fields.tp1?.value);
+      let tp2Input = toFiniteNumber(fields.tp2?.value);
+      let tp3Input = toFiniteNumber(fields.tp3?.value);
+      if (en > 0 && st > 0 && Math.abs(en - st) > 0) {
+        const d = Math.abs(en - st);
+        const auto1 = isBuy ? en + d * 2 : en - d * 2;
+        const auto2 = isBuy ? en + d * targetRr : en - d * targetRr;
+        const auto3 = isBuy ? en + d * tp3Rr : en - d * tp3Rr;
+        if (fields.tp1 && !fields.tp1.value) {
+          fields.tp1.placeholder = `Auto ${auto1.toFixed(2)}`;
+          tp1Input = auto1;
+        }
+        if (fields.tp2 && !fields.tp2.value) {
+          fields.tp2.placeholder = `Auto ${auto2.toFixed(2)}`;
+          tp2Input = auto2;
+        }
+        if (fields.tp3 && !fields.tp3.value) {
+          fields.tp3.placeholder = `Auto ${auto3.toFixed(2)}`;
+          tp3Input = auto3;
+        }
+      }
+
+      const res = calculateXauRisk({
+        direction: state.calcDirection,
+        balance: bal ?? 0,
+        riskPercent: rPct ?? 0,
+        entry: en ?? 0,
+        stopLoss: st ?? 0,
+        tp1: tp1Input ?? undefined,
+        tp2: tp2Input ?? undefined,
+        tp3: tp3Input ?? undefined,
+        contractSize: toFiniteNumber(fields.contractSize?.value) ?? 100,
+        lotStep: toFiniteNumber(fields.lotStep?.value) ?? 0.01,
+        spreadUsd: toFiniteNumber(fields.spread?.value) ?? 0.25,
+        commissionPerLot: toFiniteNumber(fields.commission?.value) ?? 0,
+        leverage: toFiniteNumber(fields.leverage?.value) ?? 100,
+      });
 
       if (!res.valid) {
         if (bannerEl) {
           bannerEl.textContent = `⚠ ${res.error}`;
           bannerEl.style.display = 'flex';
         }
-        [
-          'out-lots', 'out-ounces', 'out-pips', 'out-dist-usd',
-          'out-tp1', 'out-tp1-sub', 'out-tp2', 'out-tp2-sub',
-          'out-tp3', 'out-tp3-sub', 'out-reward-usd', 'out-reward-sub',
-        ].forEach((id) => set(id, '—'));
+        if (warningEl) {
+          warningEl.textContent = '';
+          warningEl.style.display = 'none';
+        }
+        clearAllOutputs();
         return;
       }
 
@@ -2997,19 +3191,58 @@ document.addEventListener('DOMContentLoaded', () => {
         bannerEl.textContent = '';
         bannerEl.style.display = 'none';
       }
+      if (warningEl) {
+        if (res.warning) {
+          warningEl.textContent = `⚡ ${res.warning}`;
+          warningEl.style.display = 'flex';
+        } else {
+          warningEl.textContent = '';
+          warningEl.style.display = 'none';
+        }
+      }
 
       set('out-lots', `${res.lots.toFixed(2)} Lots`);
-      set('out-ounces', `${res.ounces.toFixed(1)} Ounces of Gold`);
-      set('out-pips', `${res.pipsDist.toFixed(1)} Pips`);
-      set('out-dist-usd', `$${res.priceDist.toFixed(2)} Risk Distance`);
-      set('out-tp1', formatPrice(res.tp1));
-      set('out-tp1-sub', `+${(res.pipsDist * 2).toFixed(0)} Pips (Close 50%)`);
-      set('out-tp2', formatPrice(res.tp2));
-      set('out-tp2-sub', `+${(res.pipsDist * res.rrTarget).toFixed(0)} Pips (1:${res.rrTarget} Target)`);
-      set('out-tp3', formatPrice(res.tp3));
-      set('out-tp3-sub', `+${(res.pipsDist * res.tp3RR).toFixed(0)} Pips (1:${res.tp3RR} Max HTF)`);
-      set('out-reward-usd', `+$${res.tp2Usd.toFixed(2)}`);
-      set('out-reward-sub', `TP1: +$${res.tp1Usd.toFixed(0)} • TP3: +$${res.tp3Usd.toFixed(0)}`);
+      set('out-ounces', `${res.ouncesControlled.toFixed(2)} oz • $${res.valuePerDollarMove.toFixed(2)}/$1 move`);
+      set('out-pips', `${res.slPips010.toFixed(1)} Pips • ${res.slPoints001} pts`);
+      set('out-dist-usd', `$${res.slDistanceUsd.toFixed(2)}/oz ($0.01 = 1 pt)`);
+
+      if (res.tp1) {
+        set('out-tp1', formatPrice(res.tp1.price));
+        set('out-tp1-sub', `Net ${formatSignedUsd(res.tp1.netProfitUsd)} • 1:${res.tp1.rr.toFixed(2)} • ${res.tp1.points} pts`);
+      } else {
+        set('out-tp1', '—');
+        set('out-tp1-sub', '—');
+      }
+
+      if (res.tp2) {
+        set('out-tp2', formatPrice(res.tp2.price));
+        set('out-tp2-sub', `Net ${formatSignedUsd(res.tp2.netProfitUsd)} • 1:${res.tp2.rr.toFixed(2)} • ${res.tp2.points} pts`);
+      } else {
+        set('out-tp2', '—');
+        set('out-tp2-sub', '—');
+      }
+
+      if (res.tp3) {
+        set('out-tp3', formatPrice(res.tp3.price));
+        set('out-tp3-sub', `Net ${formatSignedUsd(res.tp3.netProfitUsd)} • 1:${res.tp3.rr.toFixed(2)} • ${res.tp3.points} pts`);
+      } else {
+        set('out-tp3', '—');
+        set('out-tp3-sub', '—');
+      }
+
+      const primaryTp = res.tp2 || res.tp1 || res.tp3;
+      if (primaryTp) {
+        set('out-reward-usd', formatSignedUsd(primaryTp.netProfitUsd));
+        set('out-reward-sub', `Gross ${formatSignedUsd(primaryTp.grossProfitUsd)} − $${res.tradingCostsUsd.toFixed(2)} costs`);
+      } else {
+        set('out-reward-usd', '—');
+        set('out-reward-sub', '—');
+      }
+
+      set('out-actual-risk', `$${res.actualRiskUsd.toFixed(2)} (${res.actualRiskPct.toFixed(2)}%)`);
+      set('out-trading-costs', `$${res.tradingCostsUsd.toFixed(2)}`);
+      set('out-required-margin', `$${res.requiredMargin.toFixed(2)}`);
+      set('out-margin-pct', `${res.marginPctOfBalance.toFixed(1)}% of Bal`);
     };
 
     window.__manusSetCalcDir = setCalcDirection;
@@ -3027,6 +3260,19 @@ document.addEventListener('DOMContentLoaded', () => {
         fields.riskPct.value = btn.getAttribute('data-risk-pct') || '1.0';
         calc();
       });
+    });
+
+    document.getElementById('btn-calc-clear-tps')?.addEventListener('click', () => {
+      if (fields.tp1) fields.tp1.value = '';
+      if (fields.tp2) fields.tp2.value = '';
+      if (fields.tp3) fields.tp3.value = '';
+      calc();
+    });
+
+    fields.rrTarget?.addEventListener('change', () => {
+      if (fields.tp1) fields.tp1.value = '';
+      if (fields.tp2) fields.tp2.value = '';
+      if (fields.tp3) fields.tp3.value = '';
     });
 
     document.getElementById('btn-calc-sync-spot')?.addEventListener('click', () => {

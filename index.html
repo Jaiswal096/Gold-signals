@@ -1215,6 +1215,7 @@
             </div>
 
             <div class="calc-validation-banner" id="calc-validation-banner" style="display:none;" role="alert"></div>
+            <div class="calc-warning-banner" id="calc-warning-banner" style="display:none;" role="status"></div>
 
             <div class="calc-field-group">
               <label for="calc-balance">Account Balance ($):</label>
@@ -1233,39 +1234,94 @@
               </div>
               <div class="input-with-sub">
                 <input type="number" id="calc-risk-pct" value="1.0" min="0.05" max="25.0" step="0.1" inputmode="decimal" class="calc-input font-mono tabular-nums" />
-                <span class="sub-text">Risk Amount: <strong class="text-ruby font-mono tabular-nums"
+                <span class="sub-text">Budget: <strong class="text-ruby font-mono tabular-nums"
                     id="calc-risk-amount">$100.00</strong></span>
               </div>
             </div>
 
-            <div class="calc-field-group">
-              <label for="calc-entry">Entry Price ($):</label>
-              <input type="number" id="calc-entry" value="" min="1" step="0.01" inputmode="decimal" placeholder="Auto-filled from live spot" class="calc-input font-mono tabular-nums" />
-            </div>
-
-            <div class="calc-field-group">
-              <div class="calc-label-row">
-                <label for="calc-sl">Stop Loss Price ($):</label>
-                <button type="button" class="btn btn-outline btn-xs" id="btn-calc-auto-sl" title="Set Stop Loss to Entry ± 1.5 × ATR">Auto 1.5×ATR SL</button>
+            <div class="calc-pair-grid">
+              <div class="calc-field-group">
+                <label for="calc-entry">Entry Price ($):</label>
+                <input type="number" id="calc-entry" value="" min="1" step="0.01" inputmode="decimal" placeholder="Live spot" class="calc-input font-mono tabular-nums" />
               </div>
-              <input type="number" id="calc-sl" value="" min="1" step="0.01" inputmode="decimal" placeholder="Auto-filled from signal SL" class="calc-input font-mono tabular-nums" />
+
+              <div class="calc-field-group">
+                <div class="calc-label-row">
+                  <label for="calc-sl">Stop Loss ($):</label>
+                  <button type="button" class="btn btn-outline btn-xs" id="btn-calc-auto-sl" title="Set Stop Loss to Entry ± 1.5 × ATR">1.5×ATR SL</button>
+                </div>
+                <input type="number" id="calc-sl" value="" min="1" step="0.01" inputmode="decimal" placeholder="Signal SL" class="calc-input font-mono tabular-nums" />
+              </div>
             </div>
 
-            <div class="calc-field-group">
-              <label for="calc-atr">Current ATR (14-Period):</label>
-              <input type="number" id="calc-atr" value="" min="0.1" step="0.05" inputmode="decimal" placeholder="Live ATR(14)" class="calc-input font-mono tabular-nums" />
+            <div class="calc-pair-grid">
+              <div class="calc-field-group">
+                <label for="calc-atr">ATR (14-Period):</label>
+                <input type="number" id="calc-atr" value="" min="0.1" step="0.05" inputmode="decimal" placeholder="Live ATR(14)" class="calc-input font-mono tabular-nums" />
+              </div>
+
+              <div class="calc-field-group">
+                <label for="calc-rr-target">Auto RR Target:</label>
+                <select class="sim-select" id="calc-rr-target">
+                  <option value="2">1:2 (Minimum — Standard)</option>
+                  <option value="3">1:3 (Good — Multiple TF)</option>
+                  <option value="4" selected>1:4 (High — HTF Liquidity)</option>
+                  <option value="5">1:5 (Max — Major Liq Pool)</option>
+                  <option value="8">1:8 (Extended — Deep HTF Target)</option>
+                  <option value="10">1:10 (Max — Macro HTF Pool Only)</option>
+                </select>
+              </div>
             </div>
 
-            <div class="calc-field-group">
-              <label for="calc-rr-target">RR Target (Min 1:2):</label>
-              <select class="sim-select" id="calc-rr-target">
-                <option value="2">1:2 (Minimum — Standard)</option>
-                <option value="3">1:3 (Good — Multiple TF)</option>
-                <option value="4" selected>1:4 (High — HTF Liquidity)</option>
-                <option value="5">1:5 (Max — Major Liq Pool)</option>
-                <option value="8">1:8 (Extended — Deep HTF Target)</option>
-                <option value="10">1:10 (Max — Macro HTF Pool Only)</option>
-              </select>
+            <!-- Optional Custom TP Overrides (blank = auto from RR) -->
+            <div class="calc-subpanel">
+              <div class="calc-label-row">
+                <span class="calc-subpanel-title">Take Profit Overrides (Optional — Blank = Auto RR)</span>
+                <button type="button" class="btn btn-outline btn-xs" id="btn-calc-clear-tps" title="Clear custom TPs to auto-compute from RR target">Auto RR</button>
+              </div>
+              <div class="calc-triple-grid">
+                <div class="calc-mini-field">
+                  <label for="calc-tp1">TP1 ($)</label>
+                  <input type="number" id="calc-tp1" value="" min="1" step="0.01" inputmode="decimal" placeholder="Auto 1:2" class="calc-input font-mono tabular-nums" />
+                </div>
+                <div class="calc-mini-field">
+                  <label for="calc-tp2">TP2 ($)</label>
+                  <input type="number" id="calc-tp2" value="" min="1" step="0.01" inputmode="decimal" placeholder="Auto RR" class="calc-input font-mono tabular-nums" />
+                </div>
+                <div class="calc-mini-field">
+                  <label for="calc-tp3">TP3 ($)</label>
+                  <input type="number" id="calc-tp3" value="" min="1" step="0.01" inputmode="decimal" placeholder="Auto HTF" class="calc-input font-mono tabular-nums" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Broker & Contract Constraints -->
+            <div class="calc-subpanel">
+              <div class="calc-label-row">
+                <span class="calc-subpanel-title">Broker Specs (Lot Flooring, Costs &amp; Margin)</span>
+              </div>
+              <div class="calc-broker-grid">
+                <div class="calc-mini-field">
+                  <label for="calc-contract-size">Contract (oz/lot)</label>
+                  <input type="number" id="calc-contract-size" value="100" min="1" step="1" inputmode="decimal" class="calc-input font-mono tabular-nums" />
+                </div>
+                <div class="calc-mini-field">
+                  <label for="calc-lot-step">Lot Step</label>
+                  <input type="number" id="calc-lot-step" value="0.01" min="0.001" step="0.01" inputmode="decimal" class="calc-input font-mono tabular-nums" />
+                </div>
+                <div class="calc-mini-field">
+                  <label for="calc-leverage">Leverage (1:N)</label>
+                  <input type="number" id="calc-leverage" value="100" min="1" step="10" inputmode="numeric" class="calc-input font-mono tabular-nums" />
+                </div>
+                <div class="calc-mini-field">
+                  <label for="calc-spread">Spread ($/oz)</label>
+                  <input type="number" id="calc-spread" value="0.25" min="0" step="0.01" inputmode="decimal" class="calc-input font-mono tabular-nums" />
+                </div>
+                <div class="calc-mini-field">
+                  <label for="calc-commission">Comm ($/lot RT)</label>
+                  <input type="number" id="calc-commission" value="7.00" min="0" step="0.5" inputmode="decimal" class="calc-input font-mono tabular-nums" />
+                </div>
+              </div>
             </div>
 
             <div class="calc-action-row">
@@ -1285,34 +1341,53 @@
           <div class="calc-out-body">
             <div class="calc-out-grid" id="calc-out-grid">
               <div class="calc-out-box">
-                <span class="lbl">Position Size</span>
+                <span class="lbl">Floored Lot Size</span>
                 <span class="val text-gold font-mono tabular-nums" id="out-lots">—</span>
-                <span class="sub" id="out-ounces">— Ounces of Gold</span>
+                <span class="sub" id="out-ounces">— oz • $— per $1 move</span>
               </div>
               <div class="calc-out-box">
-                <span class="lbl">SL Distance</span>
+                <span class="lbl">SL Distance &amp; Points</span>
                 <span class="val text-ruby font-mono tabular-nums" id="out-pips">—</span>
-                <span class="sub" id="out-dist-usd">— Price Distance</span>
+                <span class="sub" id="out-dist-usd">$—/oz ($0.01 = 1 pt)</span>
               </div>
               <div class="calc-out-box">
-                <span class="lbl">Take Profit 1 (1:2)</span>
+                <span class="lbl">Take Profit 1</span>
                 <span class="val text-emerald font-mono tabular-nums" id="out-tp1">—</span>
-                <span class="sub" id="out-tp1-sub">+— Pips (Close 50%)</span>
+                <span class="sub" id="out-tp1-sub">—</span>
               </div>
               <div class="calc-out-box">
-                <span class="lbl">Take Profit 2 (Dynamic)</span>
+                <span class="lbl">Take Profit 2</span>
                 <span class="val text-gold font-mono tabular-nums" id="out-tp2">—</span>
-                <span class="sub" id="out-tp2-sub">+— Pips (Runner)</span>
+                <span class="sub" id="out-tp2-sub">—</span>
               </div>
               <div class="calc-out-box">
-                <span class="lbl">Take Profit 3 (HTF Max)</span>
+                <span class="lbl">Take Profit 3 (HTF)</span>
                 <span class="val font-mono tabular-nums" id="out-tp3" style="color:var(--gold-bright);">—</span>
-                <span class="sub" id="out-tp3-sub">+— Pips (Major Pool)</span>
+                <span class="sub" id="out-tp3-sub">—</span>
               </div>
               <div class="calc-out-box">
-                <span class="lbl">Projected Gain (TP1 / TP2 / TP3)</span>
+                <span class="lbl">Net Gain @ TP2</span>
                 <span class="val text-emerald font-mono tabular-nums" id="out-reward-usd">—</span>
-                <span class="sub" id="out-reward-sub">100% sizing reward at targets</span>
+                <span class="sub" id="out-reward-sub">Net of spread + commission</span>
+              </div>
+            </div>
+
+            <div class="calc-exec-strip">
+              <div class="calc-exec-chip">
+                <span class="lbl">Actual Stop-Out Risk</span>
+                <strong class="font-mono tabular-nums text-ruby" id="out-actual-risk">—</strong>
+              </div>
+              <div class="calc-exec-chip">
+                <span class="lbl">Spread + Comm Cost</span>
+                <strong class="font-mono tabular-nums" id="out-trading-costs">—</strong>
+              </div>
+              <div class="calc-exec-chip">
+                <span class="lbl">Required Margin</span>
+                <strong class="font-mono tabular-nums text-gold" id="out-required-margin">—</strong>
+              </div>
+              <div class="calc-exec-chip">
+                <span class="lbl">Margin / Balance</span>
+                <strong class="font-mono tabular-nums" id="out-margin-pct">—</strong>
               </div>
             </div>
 
