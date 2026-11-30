@@ -35,6 +35,39 @@ document.addEventListener('DOMContentLoaded', () => {
     H4: 60_000,
   };
 
+  const tzApi = window.GoldUsdTimezone;
+  const initialTzResolved = tzApi
+    ? tzApi.resolveTimezoneState()
+    : { timezone: 'Etc/UTC', mode: 'auto', osTimezone: null, needsIpAdopt: false };
+  const initialUse24h = tzApi ? tzApi.getSavedUse24h() : true;
+
+  const PLAYBOOK_SESSION_WINDOWS_NY = {
+    ob_liquidity_sweep: [
+      { label: 'London Sweep', startH: 2, startM: 0, endH: 5, endM: 30 },
+      { label: 'NY Dist', startH: 7, startM: 30, endH: 11, endM: 0 },
+    ],
+    fvg_ema_expansion: [
+      { label: 'London Trend', startH: 3, startM: 0, endH: 6, endM: 30 },
+      { label: 'NY Impulse', startH: 8, startM: 0, endH: 12, endM: 0 },
+    ],
+    pa_clean_traffic: [
+      { label: 'London Breakout', startH: 2, startM: 30, endH: 6, endM: 0 },
+      { label: 'NY Corridor', startH: 8, startM: 30, endH: 12, endM: 30 },
+    ],
+    ema_ribbon_pullback: [
+      { label: 'London Flow', startH: 3, startM: 0, endH: 7, endM: 0 },
+      { label: 'NY Trend', startH: 8, startM: 30, endH: 13, endM: 0 },
+    ],
+    silver_bullet_fvg: [
+      { label: 'London SB', startH: 3, startM: 0, endH: 4, endM: 0 },
+      { label: 'AM SB', startH: 10, startM: 0, endH: 11, endM: 0 },
+      { label: 'PM SB', startH: 14, startM: 0, endH: 15, endM: 0 },
+    ],
+    ny_open_orb_sweep: [
+      { label: 'COMEX / Overlap', startH: 7, startM: 0, endH: 11, endM: 0 },
+    ],
+  };
+
   const state = {
     currentTab: 'terminal',
     timeframe: DEFAULT_TF,
@@ -67,7 +100,7 @@ document.addEventListener('DOMContentLoaded', () => {
     userDrawings: [],
     lwUserDrawingLines: [],
     detectedIpKey: null,
-    newsEvents: buildUpcomingNewsSchedule(),
+    newsEvents: [],
     persistKey: null,
     lwChart: null,
     lwCandleSeries: null,
@@ -79,6 +112,12 @@ document.addEventListener('DOMContentLoaded', () => {
     activePlaybookId: null,
     playbookCalTf: null,
     playbookChecklistState: {},
+    timezone: initialTzResolved.timezone,
+    tzMode: initialTzResolved.mode,
+    osTimezone: initialTzResolved.osTimezone,
+    needsIpAdopt: Boolean(initialTzResolved.needsIpAdopt),
+    use24h: initialUse24h,
+    ipGeo: { timezone: null, city: null, countryCode: null, countryName: null, source: 'pending' },
   };
 
   /* ========================================================================
@@ -348,11 +387,21 @@ document.addEventListener('DOMContentLoaded', () => {
     return GOLD_PLAYBOOKS.find((p) => p.id === id) || GOLD_PLAYBOOKS[0];
   }
 
+  function formatPlaybookLocalSessions(pb) {
+    const wins = PLAYBOOK_SESSION_WINDOWS_NY[pb?.id] || [];
+    if (!wins.length) return pb?.optimalSessionsUTC || '—';
+    if (!tzApi) return pb?.optimalSessionsUTC || '—';
+    return wins
+      .map((w) => `${tzApi.formatNyWindowInLocalTz(w.startH, w.startM, w.endH, w.endM, state.timezone, state.use24h)} (${w.label})`)
+      .join(' & ');
+  }
+
   let spotPollTimerId = null;
   let signalsPollTimerId = null;
   let historyPollTimerId = null;
   let healthTickTimerId = null;
   let lastLivePayload = null;
+  let lastBotHistoryRows = [];
 
   let spotAbortCtrl = null;
   let signalsAbortCtrl = null;
@@ -411,10 +460,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (searchParams.has('tf')) params.set('tf', searchParams.get('tf'));
       if (!routePath && searchParams.has('tab')) params.set('tab', searchParams.get('tab'));
     }
+    if (!params.has('tz') && searchStr) {
+      const searchParams = new URLSearchParams(searchStr);
+      if (searchParams.has('tz')) params.set('tz', searchParams.get('tz'));
+    }
 
     const rawTf = (params.get('tf') || DEFAULT_TF).trim().toUpperCase();
     const tfWasValid = VALID_TFS.includes(rawTf);
     const tf = tfWasValid ? rawTf : DEFAULT_TF;
+
+    const rawTz = (params.get('tz') || '').trim();
+    const tzWasValid = Boolean(rawTz && tzApi?.isValidTimeZone(rawTz));
+    const tz = tzWasValid ? tzApi.normalizeTimeZone(rawTz) : null;
 
     const requestedRoute = routePath || (params.get('tab') || '').trim().toLowerCase() || 'terminal';
     const route = resolveRoute(requestedRoute);
@@ -424,6 +481,8 @@ document.addEventListener('DOMContentLoaded', () => {
       requestedRoute,
       tf,
       tfWasValid,
+      tz,
+      tzWasValid,
       tvInterval: TV_INTERVAL_MAP[tf] || TV_INTERVAL_MAP[DEFAULT_TF],
       params,
     };
@@ -434,11 +493,28 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   window.parseHashUrl = parseHashUrl;
 
+  function buildCanonicalHash({ route, tf, tz, playbook } = {}) {
+    const r = route || state.currentTab || 'terminal';
+    const t = tf || state.timeframe || DEFAULT_TF;
+    const z = tz || state.timezone || 'Etc/UTC';
+    return `#${r}?tf=${t}&tz=${z}${playbook ? `&playbook=${encodeURIComponent(playbook)}` : ''}`;
+  }
+
   function computeUtcMarketSession(now = new Date()) {
-    const h = now.getUTCHours();
-    if (h >= 8 && h < 13) return { label: 'LONDON', cls: 'session-london' };
-    if (h >= 13 && h < 16) return { label: 'LDN-NY OVERLAP', cls: 'session-overlap' };
-    if (h >= 16 && h < 22) return { label: 'NEW YORK', cls: 'session-ny' };
+    if (!tzApi) {
+      const h = now.getUTCHours();
+      if (h >= 8 && h < 13) return { label: 'LONDON', cls: 'session-london' };
+      if (h >= 13 && h < 16) return { label: 'LDN-NY OVERLAP', cls: 'session-overlap' };
+      if (h >= 16 && h < 22) return { label: 'NEW YORK', cls: 'session-ny' };
+      return { label: 'ASIAN', cls: 'session-asian' };
+    }
+    const ldn = tzApi.getWallClockParts('Europe/London', now).minutesOfDay;
+    const ny = tzApi.getWallClockParts('America/New_York', now).minutesOfDay;
+    const ldnOpen = ldn >= 8 * 60 && ldn < 16 * 60 + 30;
+    const nyOpen = ny >= 8 * 60 && ny < 17 * 60;
+    if (ldnOpen && nyOpen) return { label: 'LDN-NY OVERLAP', cls: 'session-overlap' };
+    if (ldnOpen) return { label: 'LONDON', cls: 'session-london' };
+    if (nyOpen) return { label: 'NEW YORK', cls: 'session-ny' };
     return { label: 'ASIAN', cls: 'session-asian' };
   }
 
@@ -449,6 +525,11 @@ document.addEventListener('DOMContentLoaded', () => {
       tcbSessionEl.textContent = sess.label;
     }
     tcbSessionEl.className = `tcb-session-badge ${sess.cls}`;
+    if (tzApi) {
+      const ldnWin = tzApi.formatWallClockWindowInLocalTz('Europe/London', 8, 0, 16, 30, state.timezone, state.use24h);
+      const nyWin = tzApi.formatNyWindowInLocalTz(8, 0, 17, 0, state.timezone, state.use24h);
+      tcbSessionEl.title = `London: ${ldnWin} | NY: ${nyWin} (DST-aware)`;
+    }
   }
 
   /* ========================================================================
@@ -468,11 +549,20 @@ document.addEventListener('DOMContentLoaded', () => {
     return '$' + Number(price).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   }
 
-  function formatUtcTimestamp(iso) {
+  function formatLocalTimestamp(iso) {
     if (!iso) return '—';
+    if (tzApi) return tzApi.formatLocalTimestamp(iso, state.timezone, state.use24h);
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return String(iso);
     return d.toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+  }
+
+  function formatUtcTimestamp(iso) {
+    return formatLocalTimestamp(iso);
+  }
+
+  function formatTzTooltip(iso) {
+    return tzApi ? tzApi.formatInstitutionalTooltip(iso, state.timezone, state.use24h) : '';
   }
 
   function showHttpErrorBanner(context, message) {
@@ -684,7 +774,9 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function setApiStatusLive(provider) {
-    const t = state.lastFetchTime ? state.lastFetchTime.toISOString().slice(11, 19) + ' UTC' : '';
+    const t = state.lastFetchTime
+      ? (tzApi ? tzApi.formatLocalTimeOnly(state.lastFetchTime, state.timezone, state.use24h, true) : state.lastFetchTime.toISOString().slice(11, 19) + ' UTC')
+      : '';
     if (apiStatusText) {
       apiStatusText.textContent = `LIVE • ${provider} • ${t}`;
       apiStatusText.style.color = '#10b981';
@@ -803,9 +895,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (labelEl && state.lastFetchTime) {
       const age = Math.max(0, Math.round((Date.now() - state.lastFetchTime.getTime()) / 1000));
-      const timeStr = state.lastFetchTime.toISOString().slice(11, 19) + ' UTC';
+      const timeStr = tzApi
+        ? tzApi.formatLocalTimeOnly(state.lastFetchTime, state.timezone, state.use24h, true)
+        : state.lastFetchTime.toISOString().slice(11, 19) + ' UTC';
       const ageColor = age > 90 ? '#ef4444' : age > 45 ? '#f5c242' : '#10b981';
-      labelEl.innerHTML = `Data: <strong>${escapeHtml(provider || state.dataProvider || '—')}</strong> (${state.timeframe}) | Candles: ${state.ohlcHistory.length} | Updated: ${timeStr} | Freshness: <span style="color:${ageColor}">${age}s</span>`;
+      labelEl.innerHTML = `Data: <strong>${escapeHtml(provider || state.dataProvider || '—')}</strong> (${state.timeframe}) | Candles: ${state.ohlcHistory.length} | Updated: ${escapeHtml(timeStr)} | Freshness: <span style="color:${ageColor}">${age}s</span>`;
     }
   }
 
@@ -1714,12 +1808,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         <div class="sig-meta-strip">
           ${sig.invalidationNote ? `<span class="sig-invalidation-note">⚠ ${escapeHtml(sig.invalidationNote)}</span>` : '<span></span>'}
-          ${sig.expiresAt ? `<span class="font-mono">Exp: ${formatUtcTimestamp(sig.expiresAt)}</span>` : ''}
+          ${sig.expiresAt ? `<span class="font-mono" title="${escapeHtml(formatTzTooltip(sig.expiresAt))}">Exp: ${escapeHtml(formatUtcTimestamp(sig.expiresAt))}</span>` : ''}
         </div>
 
         <div class="sig-footer">
           <div class="sig-tags-row">${tagsHtml}${pbChipHtml}</div>
-          <span class="sig-time">${formatUtcTimestamp(sig.createdAt)}</span>
+          <span class="sig-time" title="${escapeHtml(formatTzTooltip(sig.createdAt))}">${escapeHtml(formatUtcTimestamp(sig.createdAt))}</span>
         </div>
 
         <div class="sig-expand-btn" onclick="toggleSigExpand(this)">
@@ -2153,6 +2247,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function renderBotHistoryRows(rows) {
+    lastBotHistoryRows = Array.isArray(rows) ? rows : [];
+    const shortTz = tzApi ? tzApi.getShortTzName(state.timezone) : 'UTC';
+    const thOpen = document.getElementById('th-open-tz');
+    const thClose = document.getElementById('th-close-tz');
+    const subFmt = `YYYY-MM-DD ${state.use24h ? 'HH:MM' : 'hh:mm'} ${shortTz}`;
+    if (thOpen) thOpen.textContent = subFmt;
+    if (thClose) thClose.textContent = subFmt;
+
     if (!historyBody) return;
     historyBody.innerHTML = '';
 
@@ -2173,8 +2275,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
       tr.innerHTML = `
         <td class="font-mono" style="color:var(--text-dim);font-size:11px;">${escapeHtml(item.id)}</td>
-        <td class="font-mono ts-cell">${formatUtcTimestamp(item.opened_at)}</td>
-        <td class="font-mono ts-cell ${isOpen ? 'text-gold' : ''}">${item.closed_at ? formatUtcTimestamp(item.closed_at) : (isOpen ? 'OPEN' : '—')}</td>
+        <td class="font-mono ts-cell" title="${escapeHtml(formatTzTooltip(item.opened_at))}">${escapeHtml(formatUtcTimestamp(item.opened_at))}</td>
+        <td class="font-mono ts-cell ${isOpen ? 'text-gold' : ''}" title="${escapeHtml(item.closed_at ? formatTzTooltip(item.closed_at) : '')}">${item.closed_at ? escapeHtml(formatUtcTimestamp(item.closed_at)) : (isOpen ? 'OPEN' : '—')}</td>
         <td><span class="status-badge ${isLong ? 'badge-win' : 'badge-gold'}">${isLong ? '▲ BUY' : '▼ SELL'}</span></td>
         <td>
           <span class="sig-strategy-tag" style="font-size:10px;">${escapeHtml(item.strategy)}</span>
@@ -2269,6 +2371,11 @@ document.addEventListener('DOMContentLoaded', () => {
       },
       timeScale: { borderColor: 'rgba(255,255,255,0.08)', timeVisible: true, secondsVisible: false },
       rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
+      localization: {
+        timeFormatter: (unixSec) => (tzApi && typeof unixSec === 'number'
+          ? tzApi.formatLocalTimestamp(new Date(unixSec * 1000), state.timezone, state.use24h)
+          : String(unixSec)),
+      },
       handleScroll: true,
       handleScale: true,
     });
@@ -2503,6 +2610,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const tick = () => {
       updateSessionBadge();
       updateChartDataLabel();
+      updateHeaderClockUI();
 
       if (!state.demoMode && state.feedState === 'LIVE' && state.lastSignalsSyncAt) {
         const ageMs = Date.now() - state.lastSignalsSyncAt;
@@ -2609,7 +2717,7 @@ document.addEventListener('DOMContentLoaded', () => {
     setEl('pb-drawer-title', pb.name);
     setEl('pb-drawer-subtitle', pb.subtitle);
     setEl('pb-drawer-edge', pb.edgeSummary);
-    setEl('pb-drawer-utc', pb.optimalSessionsUTC);
+    setEl('pb-drawer-utc', formatPlaybookLocalSessions(pb));
     setEl('pb-drawer-est', pb.killzoneEST);
     setEl('pb-drawer-avoid', pb.avoidConditions);
     setEl('pb-drawer-entry', pb.entryTrigger);
@@ -2720,7 +2828,7 @@ document.addEventListener('DOMContentLoaded', () => {
             </div>
 
             <div class="pb-card-session-row">
-              <span><strong>UTC:</strong> ${escapeHtml(pb.optimalSessionsUTC)}</span>
+              <span><strong>Local Windows:</strong> ${escapeHtml(formatPlaybookLocalSessions(pb))}</span>
               <span><strong>Gate:</strong> <em class="font-mono">${done}/${total} Checked</em></span>
             </div>
 
@@ -2842,12 +2950,13 @@ document.addEventListener('DOMContentLoaded', () => {
     const atr = state.indicators?.atr14;
     setTxt('strat-live-atr', atr != null && Number.isFinite(Number(atr)) ? Number(atr).toFixed(2) : '—');
 
+    const tz = state.timezone || 'Etc/UTC';
     const jumpBp = document.getElementById('btn-jump-blueprint');
-    if (jumpBp) jumpBp.setAttribute('href', `#blueprint?tf=${tf}`);
+    if (jumpBp) jumpBp.setAttribute('href', buildCanonicalHash({ route: 'blueprint', tf, tz }));
     const bpStrat = document.getElementById('btn-bp-open-strategies');
-    if (bpStrat) bpStrat.setAttribute('href', `#strategies?tf=${tf}`);
+    if (bpStrat) bpStrat.setAttribute('href', buildCanonicalHash({ route: 'strategies', tf, tz }));
     const bpCalc = document.getElementById('btn-bp-open-calc');
-    if (bpCalc) bpCalc.setAttribute('href', `#risk?tf=${tf}`);
+    if (bpCalc) bpCalc.setAttribute('href', buildCanonicalHash({ route: 'risk', tf, tz }));
 
     document.querySelectorAll('#strat-cat-filters [data-strat-filter]').forEach((btn) => {
       const active = btn.getAttribute('data-strat-filter') === (state.strategyFilter || 'ALL');
@@ -2856,6 +2965,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 
     renderGoldPlaybooks();
+    updateSilverBulletWindows();
   }
 
   function applyStrategyFilter(filterMode = 'ALL') {
@@ -2878,7 +2988,7 @@ document.addEventListener('DOMContentLoaded', () => {
     state.currentTab = target;
 
     if (updateUrl) {
-      const newHash = `#${target}?tf=${state.timeframe}`;
+      const newHash = buildCanonicalHash({ route: target });
       if (window.location.hash !== newHash) history.replaceState(null, '', newHash);
     }
 
@@ -2942,9 +3052,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     savePersistence();
 
-    // 6. Sync URL hash (`#<tab>?tf=<TF>`)
+    // 6. Sync URL hash (`#<tab>?tf=<TF>&tz=<IANA>`)
     if (updateUrl) {
-      const newHash = `#${state.currentTab || 'terminal'}?tf=${tf}`;
+      const newHash = buildCanonicalHash({ tf });
       if (window.location.hash !== newHash) history.replaceState(null, '', newHash);
     }
 
@@ -2965,18 +3075,44 @@ document.addEventListener('DOMContentLoaded', () => {
   function syncFromUrl(fetchImmediately = false) {
     const parsed = parseHashUrl();
     const prevTf = state.timeframe;
+    const prevTz = state.timezone;
+
+    if (parsed.tzWasValid && parsed.tz) {
+      state.timezone = parsed.tz;
+      state.tzMode = 'url';
+      state.needsIpAdopt = false;
+    }
+
     switchTab(parsed.route, false);
 
-    // Explicitly prefer valid hash ?tf=, otherwise fallback M5 (per spec)
+    // Explicitly prefer valid hash ?tf=, otherwise fallback M5; preserve &tz=<IANA>
     const targetTf = parsed.tfWasValid ? parsed.tf : DEFAULT_TF;
     const hashRoute = ROUTE_ALIASES[parsed.requestedRoute] ? parsed.requestedRoute : parsed.route;
     const pbParam = parsed.params.get('playbook');
-    const canonicalHash = `#${hashRoute}?tf=${targetTf}${pbParam ? `&playbook=${encodeURIComponent(pbParam)}` : ''}`;
+    const canonicalHash = buildCanonicalHash({
+      route: hashRoute,
+      tf: targetTf,
+      tz: state.timezone,
+      playbook: pbParam,
+    });
     if (window.location.hash !== canonicalHash) {
       history.replaceState(null, '', canonicalHash);
     }
+
     const shouldFetch = Boolean(fetchImmediately && targetTf !== prevTf);
     setTimeframe(targetTf, false, shouldFetch);
+
+    if (state.timezone !== prevTz) {
+      applyTimezoneChange(state.timezone, {
+        mode: parsed.tzWasValid ? 'url' : state.tzMode,
+        updateUrl: false,
+        updateTV: fetchImmediately,
+        persist: false,
+      });
+    } else {
+      updateHeaderClockUI();
+      updateSilverBulletWindows();
+    }
 
     if (pbParam && GOLD_PLAYBOOKS.some((p) => p.id === pbParam)) {
       openPlaybookDrawer(pbParam, targetTf);
@@ -3015,36 +3151,33 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     13. KILLZONE, SILVER BULLET, AMD & NEWS CALENDAR (Live UTC Clocks)
+     13. KILLZONE, SILVER BULLET, AMD, NEWS & HEADER TIMEZONE ENGINE
      ======================================================================== */
   function buildUpcomingNewsSchedule() {
     const now = Date.now();
-    const nextUtcHour = (targetHour, minOffsetDays = 0) => {
+    const resolveNyRelease = (nyHour, nyMin, fallbackUtcHour, minOffsetDays = 0) => {
+      if (tzApi) return tzApi.nextNyWallClockDate(nyHour, nyMin, minOffsetDays, new Date(now));
       const d = new Date(now + minOffsetDays * 86_400_000);
-      d.setUTCHours(targetHour, 30, 0, 0);
+      d.setUTCHours(fallbackUtcHour, 30, 0, 0);
       if (d.getTime() <= now + 300_000) d.setUTCDate(d.getUTCDate() + 1);
       return d;
     };
     const templates = [
-      { name: 'US Core PCE / Macro Release', folder: 'red', impactPct: 88, volPips: '70-130', bias: 'Event-Driven', confClass: 'news-conf-high', conf: 'HIGH', dt: nextUtcHour(13, 0), histConf: 'HIGH — Volatility spike expected on release' },
-      { name: 'US Initial Jobless Claims', folder: 'orange', impactPct: 68, volPips: '40-75', bias: 'Data-Dependent', confClass: 'news-conf-med', conf: 'MEDIUM', dt: nextUtcHour(13, 1), histConf: 'MEDIUM — USD reaction on surprise' },
-      { name: 'US ISM Manufacturing / Services PMI', folder: 'red', impactPct: 82, volPips: '60-110', bias: 'Data-Dependent', confClass: 'news-conf-high', conf: 'HIGH', dt: nextUtcHour(15, 2), histConf: 'HIGH — Strong correlation with DXY & 10Y yields' },
-      { name: 'US Non-Farm Payrolls (NFP Window)', folder: 'red', impactPct: 95, volPips: '120-250', bias: 'High Two-Way Vol', confClass: 'news-conf-high', conf: 'HIGH', dt: nextUtcHour(13, 4), histConf: 'HIGH — Reduce size before 13:30 UTC print' },
-      { name: 'FOMC Rate / Minutes Window', folder: 'red', impactPct: 92, volPips: '100-180', bias: 'Yield-Sensitive', confClass: 'news-conf-high', conf: 'HIGH', dt: nextUtcHour(19, 6), histConf: 'HIGH — Watch real yield & DXY reaction' },
+      { name: 'US Core PCE / Macro Release', folder: 'red', impactPct: 88, volPips: '70-130', bias: 'Event-Driven', confClass: 'news-conf-high', conf: 'HIGH', dt: resolveNyRelease(8, 30, 13, 0), histConf: 'HIGH — Volatility spike expected on 08:30 NY release' },
+      { name: 'US Initial Jobless Claims', folder: 'orange', impactPct: 68, volPips: '40-75', bias: 'Data-Dependent', confClass: 'news-conf-med', conf: 'MEDIUM', dt: resolveNyRelease(8, 30, 13, 1), histConf: 'MEDIUM — USD reaction on surprise' },
+      { name: 'US ISM Manufacturing / Services PMI', folder: 'red', impactPct: 82, volPips: '60-110', bias: 'Data-Dependent', confClass: 'news-conf-high', conf: 'HIGH', dt: resolveNyRelease(10, 0, 15, 2), histConf: 'HIGH — Strong correlation with DXY & 10Y yields' },
+      { name: 'US Non-Farm Payrolls (NFP Window)', folder: 'red', impactPct: 95, volPips: '120-250', bias: 'High Two-Way Vol', confClass: 'news-conf-high', conf: 'HIGH', dt: resolveNyRelease(8, 30, 13, 4), histConf: 'HIGH — Reduce size before 08:30 NY print' },
+      { name: 'FOMC Rate / Minutes Window', folder: 'red', impactPct: 92, volPips: '100-180', bias: 'Yield-Sensitive', confClass: 'news-conf-high', conf: 'HIGH', dt: resolveNyRelease(14, 0, 19, 6), histConf: 'HIGH — Watch real yield & DXY reaction' },
     ];
     return templates
       .map((t) => ({
         ...t,
-        time: t.dt.toISOString().replace('T', ' ').slice(0, 16) + ' UTC',
+        iso: t.dt.toISOString(),
+        time: formatLocalTimestamp(t.dt.toISOString()),
         targetMs: t.dt.getTime(),
         hoursUntil: Math.max(0, (t.dt.getTime() - now) / 3_600_000),
       }))
       .sort((a, b) => a.targetMs - b.targetMs);
-  }
-
-  function getUTCTime() {
-    const now = new Date();
-    return { h: now.getUTCHours(), m: now.getUTCMinutes(), s: now.getUTCSeconds() };
   }
 
   function formatCountdown(totalSeconds) {
@@ -3056,22 +3189,52 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function updateKillzoneDisplay() {
-    const { h, m, s } = getUTCTime();
-    const now = h * 3600 + m * 60 + s;
-    const sessions = { asia: { start: 0, end: 28800 }, london: { start: 28800, end: 39600 }, ny: { start: 46800, end: 57600 } };
+    const nowDate = new Date();
+    const nowMs = nowDate.getTime();
+    const shortTz = tzApi ? tzApi.getShortTzName(state.timezone, nowDate) : 'UTC';
+
+    const headerTitleEl = document.getElementById('kz-header-title');
+    if (headerTitleEl) headerTitleEl.textContent = `Killzone Sessions (${shortTz})`;
+    const kzTzBadge = document.getElementById('kz-tz-badge');
+    if (kzTzBadge) kzTzBadge.textContent = shortTz;
+
+    const getEpochPair = (srcTz, sh, sm, eh, em) => {
+      if (tzApi) {
+        return {
+          startMs: tzApi.wallClockToUtcDate(srcTz, sh, sm, nowDate).getTime(),
+          endMs: tzApi.wallClockToUtcDate(srcTz, eh, em, nowDate).getTime(),
+          rangeText: tzApi.formatWallClockWindowInLocalTz(srcTz, sh, sm, eh, em, state.timezone, state.use24h, nowDate),
+        };
+      }
+      const d = new Date(nowDate);
+      const s = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), sh, sm, 0);
+      const e = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), eh, em, 0);
+      return { startMs: s, endMs: e, rangeText: `${String(sh).padStart(2, '0')}:${String(sm).padStart(2, '0')}–${String(eh).padStart(2, '0')}:${String(em).padStart(2, '0')} UTC` };
+    };
+
+    const asia = getEpochPair('Asia/Tokyo', 9, 0, 17, 0);
+    const london = getEpochPair('Europe/London', 8, 0, 11, 0);
+    const ny = getEpochPair('America/New_York', 8, 0, 11, 0);
+
+    const asiaRangeEl = document.getElementById('kz-asia-range');
+    if (asiaRangeEl) asiaRangeEl.textContent = asia.rangeText;
+    const ldnRangeEl = document.getElementById('kz-london-range');
+    if (ldnRangeEl) ldnRangeEl.textContent = london.rangeText;
+    const nyRangeEl = document.getElementById('kz-ny-range');
+    if (nyRangeEl) nyRangeEl.textContent = ny.rangeText;
 
     const updateSess = (elId, chipId, countId, labelId, sess, activeLbl, doneLbl) => {
       const box = document.getElementById(elId);
       const chip = document.getElementById(chipId);
       const count = document.getElementById(countId);
       const label = document.getElementById(labelId);
-      if (now >= sess.start && now < sess.end) {
-        if (count) count.textContent = formatCountdown(sess.end - now);
+      if (nowMs >= sess.startMs && nowMs < sess.endMs) {
+        if (count) count.textContent = formatCountdown(Math.round((sess.endMs - nowMs) / 1000));
         if (label) label.textContent = activeLbl;
         if (chip) { chip.textContent = 'ACTIVE'; chip.className = 'kz-status-chip kz-chip-active'; }
         if (box) box.classList.add('kz-active');
-      } else if (now < sess.start) {
-        if (count) count.textContent = formatCountdown(sess.start - now);
+      } else if (nowMs < sess.startMs) {
+        if (count) count.textContent = formatCountdown(Math.round((sess.startMs - nowMs) / 1000));
         if (label) label.textContent = 'OPENS IN';
         if (chip) { chip.textContent = 'NEXT'; chip.className = 'kz-status-chip kz-chip-next'; }
         if (box) box.classList.remove('kz-active');
@@ -3083,12 +3246,12 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     };
 
-    updateSess('kz-london', 'kz-london-chip', 'kz-london-countdown', 'kz-london-label', sessions.london, 'ACTIVE — CLOSES IN', 'MANIPULATION PHASE DONE');
-    updateSess('kz-ny', 'kz-ny-chip', 'kz-ny-countdown', 'kz-ny-label', sessions.ny, 'ACTIVE — CLOSES IN', 'DISTRIBUTION PHASE DONE');
+    updateSess('kz-london', 'kz-london-chip', 'kz-london-countdown', 'kz-london-label', london, 'ACTIVE — CLOSES IN', 'MANIPULATION PHASE DONE');
+    updateSess('kz-ny', 'kz-ny-chip', 'kz-ny-countdown', 'kz-ny-label', ny, 'ACTIVE — CLOSES IN', 'DISTRIBUTION PHASE DONE');
 
     const asiaChip = document.getElementById('kz-asia-chip');
     if (asiaChip) {
-      const asiaActive = now >= sessions.asia.start && now < sessions.asia.end;
+      const asiaActive = nowMs >= asia.startMs && nowMs < asia.endMs;
       asiaChip.textContent = asiaActive ? 'ACTIVE' : 'CLOSED';
       asiaChip.className = `kz-status-chip ${asiaActive ? 'kz-chip-active' : 'kz-chip-done'}`;
     }
@@ -3097,16 +3260,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const heroTTEEl = document.getElementById('hero-tte');
     if (tteEl) {
       let tte = 'Off-Killzone — Monitoring Next Session';
-      if (now >= sessions.london.start && now < sessions.london.end) tte = 'London Killzone LIVE (~15m window)';
-      else if (now >= sessions.ny.start && now < sessions.ny.end) tte = 'NY Killzone LIVE (~20m window)';
-      else if (now < sessions.london.start) tte = `~${Math.round((sessions.london.start - now) / 60)}m to London Open`;
-      else if (now < sessions.ny.start) tte = `~${Math.round((sessions.ny.start - now) / 60)}m to NY Open`;
-      else tte = `~${Math.round(((86400 - now) + sessions.london.start) / 60)}m to Next Asia/London Cycle`;
+      if (nowMs >= london.startMs && nowMs < london.endMs) tte = 'London Killzone LIVE (~15m window)';
+      else if (nowMs >= ny.startMs && nowMs < ny.endMs) tte = 'NY Killzone LIVE (~20m window)';
+      else if (nowMs < london.startMs) tte = `~${Math.round((london.startMs - nowMs) / 60_000)}m to London Open`;
+      else if (nowMs < ny.startMs) tte = `~${Math.round((ny.startMs - nowMs) / 60_000)}m to NY Open`;
+      else tte = 'Post-NY Session — Preparing Asia Open';
       tteEl.textContent = tte;
       if (heroTTEEl) heroTTEEl.textContent = tte;
     }
 
-    updateSilverBulletTicker(h, m);
+    updateSilverBulletTicker();
   }
 
   function initKillzoneTimer() {
@@ -3114,50 +3277,75 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(updateKillzoneDisplay, 1000);
   }
 
-  function getSBStatus(nowH, nowM) {
-    const estH = (nowH - 5 + 24) % 24;
-    const timeMin = estH * 60 + nowM;
-    const w1Start = 600, w1End = 660, w2Start = 840, w2End = 900;
-    if (timeMin >= w1Start && timeMin < w1End) return { window: 1, active: true, minsLeft: w1End - timeMin };
-    if (timeMin >= w2Start && timeMin < w2End) return { window: 2, active: true, minsLeft: w2End - timeMin };
-    if (timeMin < w1Start) return { window: 1, active: false, minsTo: w1Start - timeMin };
-    if (timeMin < w2Start) return { window: 2, active: false, minsTo: w2Start - timeMin };
-    return { window: 0, active: false, minsTo: (1440 - timeMin) + w1Start };
+  function getSBStatus(nowDate = new Date()) {
+    const nyMin = tzApi
+      ? tzApi.getWallClockParts('America/New_York', nowDate).minutesOfDay
+      : (((nowDate.getUTCHours() - 5 + 24) % 24) * 60 + nowDate.getUTCMinutes());
+    const windows = [
+      { id: 0, start: 180, end: 240, label: '03–04 NY' },
+      { id: 1, start: 600, end: 660, label: '10–11 NY' },
+      { id: 2, start: 840, end: 900, label: '14–15 NY' },
+    ];
+    for (const w of windows) {
+      if (nyMin >= w.start && nyMin < w.end) {
+        return { window: w.id, active: true, minsLeft: w.end - nyMin };
+      }
+    }
+    const nextWin = windows.find((w) => nyMin < w.start);
+    if (nextWin) {
+      return { window: nextWin.id, active: false, minsTo: nextWin.start - nyMin, pastWindows: windows.filter((w) => nyMin >= w.end).map((w) => w.id) };
+    }
+    return { window: 0, active: false, minsTo: (1440 - nyMin) + windows[0].start, pastWindows: [0, 1, 2] };
   }
 
   function updateSilverBulletWindows() {
-    const { h, m } = getUTCTime();
-    const sb = getSBStatus(h, m);
-    const w1El = document.getElementById('sb-window-1');
-    const w2El = document.getElementById('sb-window-2');
-    const chip1 = document.getElementById('sb-chip-1');
-    const chip2 = document.getElementById('sb-chip-2');
-    const overallStatus = document.getElementById('sb-overall-status');
+    const nowDate = new Date();
+    const sb = getSBStatus(nowDate);
+    const shortTz = tzApi ? tzApi.getShortTzName(state.timezone, nowDate) : 'UTC';
 
-    if (sb.active && sb.window === 1) {
-      if (w1El) w1El.classList.add('sb-active');
-      if (w2El) w2El.classList.remove('sb-active');
-      if (chip1) { chip1.textContent = `LIVE ${sb.minsLeft}m`; chip1.className = 'sb-status sb-status-active'; }
-      if (chip2) { chip2.textContent = 'WAITING'; chip2.className = 'sb-status sb-status-waiting'; }
-      if (overallStatus) overallStatus.innerHTML = '<i data-lucide="zap"></i> WINDOW 1 ACTIVE';
-    } else if (sb.active && sb.window === 2) {
-      if (w2El) w2El.classList.add('sb-active');
-      if (w1El) w1El.classList.remove('sb-active');
-      if (chip2) { chip2.textContent = `LIVE ${sb.minsLeft}m`; chip2.className = 'sb-status sb-status-active'; }
-      if (chip1) { chip1.textContent = 'DONE'; chip1.className = 'sb-status sb-status-waiting'; }
-      if (overallStatus) overallStatus.innerHTML = '<i data-lucide="zap"></i> WINDOW 2 ACTIVE';
-    } else {
-      if (w1El) w1El.classList.remove('sb-active');
-      if (w2El) w2El.classList.remove('sb-active');
-      if (chip1) { chip1.textContent = 'WAITING'; chip1.className = 'sb-status sb-status-waiting'; }
-      if (chip2) { chip2.textContent = 'WAITING'; chip2.className = 'sb-status sb-status-waiting'; }
-      if (overallStatus) overallStatus.innerHTML = `<i data-lucide="clock"></i> Next Window in ~${sb.minsTo || '?'}m`;
+    const local0 = tzApi ? tzApi.formatNyWindowInLocalTz(3, 0, 4, 0, state.timezone, state.use24h, nowDate) : '03:00–04:00 NY';
+    const local1 = tzApi ? tzApi.formatNyWindowInLocalTz(10, 0, 11, 0, state.timezone, state.use24h, nowDate) : '10:00–11:00 NY';
+    const local2 = tzApi ? tzApi.formatNyWindowInLocalTz(14, 0, 15, 0, state.timezone, state.use24h, nowDate) : '14:00–15:00 NY';
+
+    const setTxt = (id, txt) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = txt;
+    };
+    setTxt('sb-w0-lbl', `${local0} (03–04 NY)`);
+    setTxt('sb-w1-lbl', `${local1} (10–11 NY)`);
+    setTxt('sb-w2-lbl', `${local2} (14–15 NY)`);
+    setTxt('bp-kz-tz', `${state.timezone} • ${shortTz}`);
+    setTxt('bp-sb-0', `LDN: ${local0} (03:00–04:00 NY)`);
+    setTxt('bp-sb-1', `AM: ${local1} (10:00–11:00 NY)`);
+    setTxt('bp-sb-2', `PM: ${local2} (14:00–15:00 NY)`);
+
+    [0, 1, 2].forEach((idx) => {
+      const wEl = document.getElementById(`sb-window-${idx}`);
+      const chipEl = document.getElementById(`sb-chip-${idx}`);
+      const isAct = sb.active && sb.window === idx;
+      const isDone = !isAct && Array.isArray(sb.pastWindows) && sb.pastWindows.includes(idx);
+      if (wEl) wEl.classList.toggle('sb-active', isAct);
+      if (chipEl) {
+        if (isAct) {
+          chipEl.textContent = `LIVE ${sb.minsLeft}m`;
+          chipEl.className = 'sb-status sb-status-active';
+        } else {
+          chipEl.textContent = isDone ? 'DONE' : 'WAITING';
+          chipEl.className = 'sb-status sb-status-waiting';
+        }
+      }
+    });
+
+    const overallStatus = document.getElementById('sb-overall-status');
+    if (overallStatus) {
+      if (sb.active) overallStatus.innerHTML = `<i data-lucide="zap"></i> WINDOW ${sb.window + 1} ACTIVE (${sb.minsLeft}m left)`;
+      else overallStatus.innerHTML = `<i data-lucide="clock"></i> Next Window in ~${sb.minsTo || '?'}m`;
     }
     if (window.lucide) window.lucide.createIcons();
   }
 
-  function updateSilverBulletTicker(h, m) {
-    const sb = getSBStatus(h, m);
+  function updateSilverBulletTicker() {
+    const sb = getSBStatus(new Date());
     const sbStatusEl = document.getElementById('ticker-sb-status');
     const sbCountEl = document.getElementById('ticker-sb-countdown');
     if (!sbStatusEl) return;
@@ -3179,12 +3367,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function initAMDPhase() {
     const update = () => {
-      const { h } = getUTCTime();
       const el = document.getElementById('amd-current-phase');
       if (!el) return;
-      if (h < 8) el.textContent = 'Phase: ACCUMULATION (Asia)';
-      else if (h < 11) el.textContent = 'Phase: MANIPULATION (London Sweep)';
-      else if (h >= 13 && h < 16) el.textContent = 'Phase: DISTRIBUTION (NY Trend)';
+      const sess = computeUtcMarketSession();
+      if (sess.label === 'ASIAN') el.textContent = 'Phase: ACCUMULATION (Asia)';
+      else if (sess.label === 'LONDON') el.textContent = 'Phase: MANIPULATION (London Sweep)';
+      else if (sess.label === 'LDN-NY OVERLAP' || sess.label === 'NEW YORK') el.textContent = 'Phase: DISTRIBUTION (NY Impulse)';
       else el.textContent = 'Phase: Consolidation / Inter-session';
     };
     update();
@@ -3202,8 +3390,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function updateNewsWidget(ev) {
     const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
+    const localTime = ev.iso ? formatLocalTimestamp(ev.iso) : ev.time;
     set('news-next-event-name', ev.name);
-    set('news-next-event-time', `In ${ev.hoursUntil.toFixed(1)}h • ${ev.time}`);
+    set('news-next-event-time', `In ${ev.hoursUntil.toFixed(1)}h • ${localTime}`);
     set('news-vol', `${ev.volPips} pips`);
     set('news-bias', ev.bias);
     set('news-influence', `${ev.impactPct}%`);
@@ -3219,13 +3408,14 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!container) return;
     container.innerHTML = '';
     state.newsEvents.forEach((ev) => {
+      ev.time = ev.iso ? formatLocalTimestamp(ev.iso) : ev.time;
       const isUpcoming = ev.hoursUntil <= 2;
       const row = document.createElement('div');
       row.className = `news-event-row${isUpcoming ? ' news-upcoming' : ''}`;
       const timeStr = ev.hoursUntil < 1 ? `${Math.round(ev.hoursUntil * 60)}m` : `${ev.hoursUntil.toFixed(1)}h`;
       row.innerHTML = `
         <div>
-          <div class="news-time">${escapeHtml(ev.time)}</div>
+          <div class="news-time" title="${escapeHtml(formatTzTooltip(ev.iso))}">${escapeHtml(ev.time)}</div>
           <div class="news-time" style="color:${isUpcoming ? 'var(--ruby)' : 'var(--text-dim)'};">In ${timeStr}</div>
         </div>
         <div>
@@ -3247,6 +3437,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function initNewsEngine() {
+    state.newsEvents = buildUpcomingNewsSchedule();
     renderNewsCalendar();
     if (state.newsEvents[0]) updateNewsWidget(state.newsEvents[0]);
     updateNewsBadges();
@@ -4295,6 +4486,305 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
+     16B. HEADER TIMEZONE SWITCHER, CLOCK & /api/geo HYBRID RESOLVER
+     ======================================================================== */
+  function updateHeaderClockUI() {
+    const clockEl = document.getElementById('tcb-tz-clock');
+    const modeEl = document.getElementById('tcb-tz-mode-badge');
+    const fmtBtn = document.getElementById('btn-tz-format-toggle');
+
+    if (clockEl) {
+      clockEl.textContent = tzApi
+        ? tzApi.formatLocalTimeOnly(new Date(), state.timezone, state.use24h, false)
+        : new Date().toISOString().slice(11, 16) + ' UTC';
+      clockEl.title = `${state.timezone} (${tzApi ? tzApi.formatUtcOffsetLabel(state.timezone) : 'UTC'})`;
+    }
+    if (modeEl) {
+      const modeMap = { auto: 'AUTO', ip: 'IP', url: 'URL', manual: 'SET' };
+      modeEl.textContent = modeMap[state.tzMode] || 'AUTO';
+    }
+    if (fmtBtn) {
+      fmtBtn.textContent = state.use24h ? '24H' : '12H';
+    }
+  }
+
+  function renderAllTimezoneViews() {
+    updateHeaderClockUI();
+    updateSessionBadge();
+    updateChartDataLabel();
+    if (state.dataProvider) setApiStatusLive(state.dataProvider);
+    if (state.feedState && state.feedState !== 'LOADING' && state.feedState !== 'ERROR') {
+      renderSignalFeed();
+    }
+    updateHeroSignalUI();
+    renderBotHistoryRows(lastBotHistoryRows);
+    updateKillzoneDisplay();
+    updateSilverBulletWindows();
+    renderNewsCalendar();
+    if (state.newsEvents[0]) updateNewsWidget(state.newsEvents[0]);
+    syncStrategiesAndBlueprintView();
+    if (state.activePlaybookId) {
+      const backdrop = document.getElementById('playbook-drawer-backdrop');
+      if (backdrop && backdrop.style.display === 'flex') {
+        const pb = getPlaybookById(state.activePlaybookId);
+        const utcEl = document.getElementById('pb-drawer-utc');
+        if (utcEl) utcEl.textContent = formatPlaybookLocalSessions(pb);
+      }
+    }
+    if (state.lwChart) {
+      try {
+        state.lwChart.applyOptions({
+          localization: {
+            timeFormatter: (unixSec) => (tzApi && typeof unixSec === 'number'
+              ? tzApi.formatLocalTimestamp(new Date(unixSec * 1000), state.timezone, state.use24h)
+              : String(unixSec)),
+          },
+        });
+      } catch (_) {}
+    }
+    syncTzPopoverDiagnostics();
+  }
+
+  function applyTimezoneChange(targetTz, { mode = 'manual', updateUrl = true, updateTV = true, persist = true } = {}) {
+    const validTz = tzApi ? tzApi.validateOrFallbackTz(targetTz) : 'Etc/UTC';
+    const prevTz = state.timezone;
+    state.timezone = validTz;
+    state.tzMode = mode;
+
+    if (persist && tzApi) {
+      if (mode === 'auto') tzApi.setSavedOverrideTz('auto');
+      else if (mode === 'ip') tzApi.setSavedOverrideTz('__IP__');
+      else tzApi.setSavedOverrideTz(validTz);
+    }
+
+    if (updateUrl) {
+      const parsed = parseHashUrl();
+      const pbParam = parsed.params.get('playbook');
+      const nextHash = buildCanonicalHash({
+        route: state.currentTab || parsed.route,
+        tf: state.timeframe,
+        tz: validTz,
+        playbook: pbParam,
+      });
+      if (window.location.hash !== nextHash) history.replaceState(null, '', nextHash);
+    }
+
+    renderAllTimezoneViews();
+
+    if (updateTV && validTz !== prevTz && window.updateTVTimezone) {
+      try { window.updateTVTimezone(validTz); } catch (_) {}
+    }
+  }
+
+  function renderTzHubList(queryStr = '') {
+    const listEl = document.getElementById('tz-hub-list');
+    if (!listEl || !tzApi) return;
+    const q = String(queryStr || '').trim().toLowerCase();
+    const hubs = tzApi.MAJOR_TRADING_TIMEZONES.filter((h) => !q || h.tz.toLowerCase().includes(q) || h.label.toLowerCase().includes(q));
+
+    if (!hubs.length) {
+      listEl.innerHTML = `<div class="tz-hub-empty">No matching hub found</div>`;
+      return;
+    }
+
+    listEl.innerHTML = hubs.map((h) => {
+      const active = h.tz === state.timezone;
+      const sampleTime = tzApi.formatLocalTimeOnly(new Date(), h.tz, state.use24h, false);
+      return `
+        <button type="button" class="tz-hub-btn ${active ? 'active' : ''}" data-hub-tz="${escapeHtml(h.tz)}">
+          <span class="tz-hub-name">${escapeHtml(h.label)}</span>
+          <span class="tz-hub-time font-mono">${escapeHtml(sampleTime)}</span>
+        </button>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-hub-tz]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const chosen = btn.getAttribute('data-hub-tz');
+        if (chosen) {
+          applyTimezoneChange(chosen, { mode: 'manual', updateUrl: true, updateTV: true, persist: true });
+          const pop = document.getElementById('tz-popover');
+          const trig = document.getElementById('btn-tz-switcher');
+          if (pop) pop.style.display = 'none';
+          if (trig) trig.setAttribute('aria-expanded', 'false');
+          showNotification(`Timezone set to ${chosen}`);
+        }
+      });
+    });
+  }
+
+  function syncTzPopoverDiagnostics() {
+    const devEl = document.getElementById('tz-diag-device');
+    const ipEl = document.getElementById('tz-diag-ip');
+    const ipBtn = document.getElementById('btn-tz-preset-ip');
+    const vpnEl = document.getElementById('tz-vpn-alert');
+    const vpnMsgEl = document.getElementById('tz-vpn-msg');
+
+    if (devEl) devEl.textContent = state.osTimezone || 'Unavailable';
+
+    const geo = state.ipGeo || {};
+    if (ipEl) {
+      if (geo.source === 'pending') {
+        ipEl.textContent = 'Detecting…';
+      } else if (geo.timezone) {
+        const place = [geo.city, geo.countryCode].filter(Boolean).join(', ');
+        ipEl.textContent = place ? `${place} (${geo.timezone})` : geo.timezone;
+      } else {
+        ipEl.textContent = 'Unavailable (offline/local)';
+      }
+    }
+
+    if (ipBtn) {
+      ipBtn.disabled = !geo.timezone;
+    }
+
+    document.querySelectorAll('[data-tz-preset]').forEach((btn) => {
+      const preset = btn.getAttribute('data-tz-preset');
+      let isActive = false;
+      if (preset === 'auto') isActive = state.tzMode === 'auto';
+      else if (preset === '__IP__') isActive = state.tzMode === 'ip';
+      else isActive = (state.tzMode === 'manual' || state.tzMode === 'url') && state.timezone === preset;
+      btn.classList.toggle('active', isActive);
+    });
+
+    if (vpnEl) {
+      const hasMismatch = Boolean(
+        geo.timezone &&
+        state.osTimezone &&
+        geo.timezone !== state.osTimezone &&
+        state.timezone !== geo.timezone
+      );
+      vpnEl.style.display = hasMismatch ? 'flex' : 'none';
+      if (hasMismatch && vpnMsgEl) {
+        const place = [geo.city, geo.countryCode].filter(Boolean).join(', ');
+        vpnMsgEl.textContent = `IP (${place || geo.timezone}) differs from OS TZ`;
+      }
+    }
+
+    const searchInp = document.getElementById('tz-search-input');
+    renderTzHubList(searchInp?.value || '');
+  }
+
+  function initTimezoneControls() {
+    const triggerBtn = document.getElementById('btn-tz-switcher');
+    const popoverEl = document.getElementById('tz-popover');
+    const wrapEl = document.getElementById('tz-switcher-wrap');
+    const fmtToggleBtn = document.getElementById('btn-tz-format-toggle');
+    const searchInp = document.getElementById('tz-search-input');
+    const adoptIpBtn = document.getElementById('btn-tz-adopt-ip-vpn');
+
+    const closePop = () => {
+      if (popoverEl) popoverEl.style.display = 'none';
+      if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'false');
+    };
+
+    triggerBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!popoverEl) return;
+      const isOpen = popoverEl.style.display !== 'none';
+      popoverEl.style.display = isOpen ? 'none' : 'flex';
+      triggerBtn.setAttribute('aria-expanded', isOpen ? 'false' : 'true');
+      if (!isOpen) syncTzPopoverDiagnostics();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (popoverEl && popoverEl.style.display !== 'none' && wrapEl && !wrapEl.contains(e.target)) {
+        closePop();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && popoverEl && popoverEl.style.display !== 'none') closePop();
+    });
+
+    fmtToggleBtn?.addEventListener('click', () => {
+      state.use24h = !state.use24h;
+      if (tzApi) tzApi.setSavedUse24h(state.use24h);
+      renderAllTimezoneViews();
+      showNotification(`Clock switched to ${state.use24h ? '24-hour' : '12-hour'} format`);
+    });
+
+    document.querySelectorAll('[data-tz-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.getAttribute('data-tz-preset');
+        if (preset === 'auto') {
+          const osTz = state.osTimezone || state.ipGeo?.timezone || 'Etc/UTC';
+          applyTimezoneChange(osTz, { mode: 'auto', updateUrl: true, updateTV: true, persist: true });
+          showNotification(`Timezone: Auto (${osTz})`);
+          closePop();
+        } else if (preset === '__IP__') {
+          const ipTz = state.ipGeo?.timezone;
+          if (!ipTz) return showNotification('IP timezone unavailable on current host.');
+          applyTimezoneChange(ipTz, { mode: 'ip', updateUrl: true, updateTV: true, persist: true });
+          showNotification(`Timezone synced to IP Location (${ipTz})`);
+          closePop();
+        } else if (preset) {
+          applyTimezoneChange(preset, { mode: 'manual', updateUrl: true, updateTV: true, persist: true });
+          showNotification(`Timezone set to ${preset}`);
+          closePop();
+        }
+      });
+    });
+
+    adoptIpBtn?.addEventListener('click', () => {
+      const ipTz = state.ipGeo?.timezone;
+      if (!ipTz) return;
+      applyTimezoneChange(ipTz, { mode: 'ip', updateUrl: true, updateTV: true, persist: true });
+      showNotification(`Switched to IP timezone: ${ipTz}`);
+      closePop();
+    });
+
+    searchInp?.addEventListener('input', () => renderTzHubList(searchInp.value));
+
+    updateHeaderClockUI();
+    syncTzPopoverDiagnostics();
+  }
+
+  async function fetchIpGeoTimezone() {
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => {
+      try { ctrl.abort('geo_timeout'); } catch (_) {}
+    }, 2500);
+
+    try {
+      const res = await fetch('/api/geo', {
+        signal: ctrl.signal,
+        cache: 'no-store',
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const geo = await res.json();
+      const validIpTz = geo?.timezone && tzApi?.isValidTimeZone(geo.timezone)
+        ? tzApi.normalizeTimeZone(geo.timezone)
+        : null;
+
+      state.ipGeo = {
+        timezone: validIpTz,
+        city: geo?.city || null,
+        countryCode: geo?.countryCode || null,
+        countryName: geo?.countryName || null,
+        source: validIpTz ? (geo?.source || 'netlify-ip-geo') : 'unavailable',
+      };
+
+      if (validIpTz && state.needsIpAdopt && state.tzMode !== 'url' && state.tzMode !== 'manual') {
+        state.needsIpAdopt = false;
+        applyTimezoneChange(validIpTz, {
+          mode: state.tzMode === 'ip' ? 'ip' : 'auto',
+          updateUrl: true,
+          updateTV: true,
+          persist: false,
+        });
+      } else {
+        syncTzPopoverDiagnostics();
+      }
+    } catch (_) {
+      state.ipGeo = { timezone: null, city: null, countryCode: null, countryName: null, source: 'unavailable' };
+      syncTzPopoverDiagnostics();
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+
+  /* ========================================================================
      17. SAFE BOOT SEQUENCE (Executed last after all declarations)
      ======================================================================== */
   async function boot() {
@@ -4303,6 +4793,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     initPersistence();
+    initTimezoneControls();
+    fetchIpGeoTimezone();
     initLightweightChart();
     initNavigation();
     initFeedFilterControls();
@@ -4329,7 +4821,7 @@ document.addEventListener('DOMContentLoaded', () => {
     ]);
 
     restartPollingTimers();
-    console.log('[Gold USD] Booted with 6 GoldPlaybooks, parseHashUrl(), calculateXauRisk(), AbortController polling, and TV enlarge.');
+    console.log('[Gold USD] Booted with hybrid DST-safe Timezone engine, 6 GoldPlaybooks, calculateXauRisk(), and TV sync.');
   }
 
   boot();

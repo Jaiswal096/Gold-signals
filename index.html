@@ -18,6 +18,8 @@
     href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
     rel="stylesheet">
   <link rel="stylesheet" href="./style.css" />
+  <!-- Synchronous DST-safe timezone resolver (must run before TradingView embed for zero double-reload) -->
+  <script src="./src/utils/timezone.js"></script>
   <!-- Deferred scripts: zero render blocking for ultra-fast first paint -->
   <script defer src="https://unpkg.com/lucide@latest"></script>
   <script defer
@@ -151,6 +153,37 @@
         </div>
 
         <div class="tcb-right">
+          <!-- Header Live Local Clock & Timezone Switcher -->
+          <div class="tz-switcher-wrap" id="tz-switcher-wrap">
+            <button type="button" class="tcb-tz-pill" id="btn-tz-switcher" aria-expanded="false" aria-controls="tz-popover" title="Switch display timezone &amp; time format">
+              <i data-lucide="globe"></i>
+              <span class="font-mono tabular-nums" id="tcb-tz-clock">--:-- UTC</span>
+              <span class="tz-mode-micro" id="tcb-tz-mode-badge">AUTO</span>
+            </button>
+            <div class="tz-popover glass-card" id="tz-popover" style="display:none;" role="dialog" aria-label="Timezone Settings">
+              <div class="tz-pop-head">
+                <span class="tz-pop-title">Display Timezone</span>
+                <button type="button" class="tz-format-toggle font-mono" id="btn-tz-format-toggle" title="Toggle 12-hour / 24-hour clock format">24H</button>
+              </div>
+              <div class="tz-pop-diagnostics font-mono">
+                <div>Device TZ: <strong id="tz-diag-device">—</strong></div>
+                <div>IP Location: <strong id="tz-diag-ip">Detecting…</strong></div>
+              </div>
+              <div class="tz-vpn-alert" id="tz-vpn-alert" style="display:none;">
+                <span id="tz-vpn-msg">IP location differs from device timezone.</span>
+                <button type="button" class="btn btn-outline btn-xs" id="btn-tz-adopt-ip-vpn">Switch</button>
+              </div>
+              <div class="tz-presets-grid">
+                <button type="button" class="tz-preset-btn active" data-tz-preset="auto">Auto (Local)</button>
+                <button type="button" class="tz-preset-btn" id="btn-tz-preset-ip" data-tz-preset="__IP__" disabled>Use IP Location</button>
+                <button type="button" class="tz-preset-btn" data-tz-preset="America/New_York">New York (ICT)</button>
+                <button type="button" class="tz-preset-btn" data-tz-preset="Etc/UTC">UTC (Etc/UTC)</button>
+              </div>
+              <input type="search" class="tz-search-input" id="tz-search-input" placeholder="Search city or timezone..." aria-label="Search global trading timezones" />
+              <div class="tz-hub-list" id="tz-hub-list"></div>
+            </div>
+          </div>
+
           <div class="feed-health-badge health-loading" id="feed-health-badge" aria-live="polite">
             <span class="pulse-dot" id="feed-health-dot"></span>
             <span class="font-mono" id="feed-health-text">LOADING...</span>
@@ -252,8 +285,19 @@
               // TradingView is strictly a read-only visual chart pane; signal engine reads /api/spot OHLCV.
               window._tvIntervalMap = { M1: '1', M5: '5', M15: '15', M30: '30', H1: '60', H4: '240', D1: 'D' };
               window._currentTVInterval = null;
+              window._currentTVTimezone = null;
 
-              function createTVWidget(interval) {
+              function getInitialTVTimezone() {
+                try {
+                  if (window.GoldUsdTimezone) {
+                    var res = window.GoldUsdTimezone.resolveTimezoneState();
+                    return window.GoldUsdTimezone.mapToTradingViewTimezone(res.timezone);
+                  }
+                } catch (_) {}
+                return 'Etc/UTC';
+              }
+
+              function createTVWidget(interval, tvTz) {
                 var container = document.getElementById('tradingview_chart_embed');
                 if (!container) return;
                 if (typeof TradingView === 'undefined') {
@@ -263,11 +307,12 @@
                 container.innerHTML = '';
                 try {
                   window._currentTVInterval = interval || '5';
+                  window._currentTVTimezone = tvTz || window._currentTVTimezone || getInitialTVTimezone();
                   window._tvWidgetRef = new TradingView.widget({
                     autosize: true,
                     symbol: 'OANDA:XAUUSD',
                     interval: window._currentTVInterval,
-                    timezone: 'Etc/UTC',
+                    timezone: window._currentTVTimezone,
                     theme: 'dark',
                     style: '1',
                     locale: 'en',
@@ -296,7 +341,17 @@
                 if (!force && window._currentTVInterval === iv && document.querySelector('#tradingview_chart_embed iframe')) {
                   return;
                 }
-                createTVWidget(iv);
+                createTVWidget(iv, window._currentTVTimezone || getInitialTVTimezone());
+              };
+
+              window.updateTVTimezone = function (ianaTz) {
+                var mapped = window.GoldUsdTimezone
+                  ? window.GoldUsdTimezone.mapToTradingViewTimezone(ianaTz)
+                  : 'Etc/UTC';
+                if (window._currentTVTimezone === mapped && document.querySelector('#tradingview_chart_embed iframe')) {
+                  return;
+                }
+                createTVWidget(window._currentTVInterval || '5', mapped);
               };
 
               function getInitialTVTf() {
@@ -312,9 +367,11 @@
 
               if (document.readyState === 'loading') {
                 document.addEventListener('DOMContentLoaded', function () {
+                  window._currentTVTimezone = getInitialTVTimezone();
                   window.updateTVInterval(getInitialTVTf(), true);
                 });
               } else {
+                window._currentTVTimezone = getInitialTVTimezone();
                 window.updateTVInterval(getInitialTVTf(), true);
               }
             </script>
@@ -423,8 +480,8 @@
             <thead>
               <tr>
                 <th>Signal ID</th>
-                <th>Open<br><span class="th-sub">YYYY-MM-DD HH:MM UTC</span></th>
-                <th>Close<br><span class="th-sub">YYYY-MM-DD HH:MM UTC</span></th>
+                <th>Open<br><span class="th-sub" id="th-open-tz">Local Time</span></th>
+                <th>Close<br><span class="th-sub" id="th-close-tz">Local Time</span></th>
                 <th>Dir</th>
                 <th>Strategy / TF</th>
                 <th>Entry</th>
@@ -663,14 +720,14 @@
         <!-- KILLZONE WIDGET -->
         <div class="killzone-card">
           <div class="killzone-header">
-            <div class="killzone-title"><i data-lucide="clock-4"></i> Killzone Sessions (UTC)</div>
-            <span class="badge-tag">LIVE</span>
+            <div class="killzone-title"><i data-lucide="clock-4"></i> <span id="kz-header-title">Killzone Sessions</span></div>
+            <span class="badge-tag font-mono" id="kz-tz-badge">LOCAL</span>
           </div>
           <div class="kz-sessions">
             <div class="kz-session" id="kz-asia">
               <div class="kz-session-head">
                 <span class="kz-name kz-asia"><i data-lucide="circle-dot"></i> Asia Session</span>
-                <span class="kz-time-range">00:00 – 08:00 UTC</span>
+                <span class="kz-time-range" id="kz-asia-range">—</span>
               </div>
               <div style="display:flex;align-items:center;justify-content:space-between;">
                 <span class="kz-countdown-label">ACCUMULATION PHASE</span>
@@ -680,7 +737,7 @@
             <div class="kz-session" id="kz-london">
               <div class="kz-session-head">
                 <span class="kz-name kz-london"><i data-lucide="circle-dot"></i> London Killzone</span>
-                <span class="kz-time-range">08:00 – 11:00 UTC</span>
+                <span class="kz-time-range" id="kz-london-range">—</span>
               </div>
               <div style="display:flex;align-items:center;justify-content:space-between;">
                 <div>
@@ -693,7 +750,7 @@
             <div class="kz-session" id="kz-ny">
               <div class="kz-session-head">
                 <span class="kz-name kz-ny"><i data-lucide="circle-dot"></i> NY Killzone</span>
-                <span class="kz-time-range">13:00 – 16:00 UTC</span>
+                <span class="kz-time-range" id="kz-ny-range">—</span>
               </div>
               <div style="display:flex;align-items:center;justify-content:space-between;">
                 <div>
@@ -819,20 +876,25 @@
         </a>
       </div>
 
-      <!-- Live Session Clock Strip (AMD + EST Silver Bullet Status) -->
+      <!-- Live Session Clock Strip (AMD + EST/EDT Silver Bullet Status in Local TZ) -->
       <div class="strat-session-strip glass-card" id="strat-session-strip">
         <div class="strat-session-item">
           <span class="strat-sess-lbl text-gold font-mono">A-M-D PHASE</span>
           <span id="amd-current-phase" class="strat-sess-val">Phase: Calculating…</span>
         </div>
         <div class="strat-session-divider"></div>
-        <div class="strat-session-item sb-window" id="sb-window-1">
-          <span class="strat-sess-lbl font-mono">AM EST (10–11)</span>
+        <div class="strat-session-item sb-window" id="sb-window-0" title="03:00–04:00 America/New_York">
+          <span class="strat-sess-lbl font-mono" id="sb-w0-lbl">03–04 NY</span>
+          <span class="sb-status sb-status-waiting" id="sb-chip-0">WAITING</span>
+        </div>
+        <div class="strat-session-divider"></div>
+        <div class="strat-session-item sb-window" id="sb-window-1" title="10:00–11:00 America/New_York">
+          <span class="strat-sess-lbl font-mono" id="sb-w1-lbl">10–11 NY</span>
           <span class="sb-status sb-status-waiting" id="sb-chip-1">WAITING</span>
         </div>
         <div class="strat-session-divider"></div>
-        <div class="strat-session-item sb-window" id="sb-window-2">
-          <span class="strat-sess-lbl font-mono">PM EST (14–15)</span>
+        <div class="strat-session-item sb-window" id="sb-window-2" title="14:00–15:00 America/New_York">
+          <span class="strat-sess-lbl font-mono" id="sb-w2-lbl">14–15 NY</span>
           <span class="sb-status sb-status-waiting" id="sb-chip-2">WAITING</span>
         </div>
         <div class="strat-session-divider"></div>
@@ -1287,6 +1349,16 @@
         </div>
       </div>
 
+      <!-- Live Silver Bullet & Killzone Windows Banner in Visitor Local TZ -->
+      <div class="bp-killzone-banner glass-card" id="bp-killzone-banner">
+        <span class="bp-kz-title font-mono text-gold">SILVER BULLET KILLZONES (<span id="bp-kz-tz">LOCAL</span>)</span>
+        <div class="bp-kz-windows" id="bp-kz-windows">
+          <span class="bp-kz-chip" id="bp-sb-0">03:00–04:00 NY</span>
+          <span class="bp-kz-chip" id="bp-sb-1">10:00–11:00 NY</span>
+          <span class="bp-kz-chip" id="bp-sb-2">14:00–15:00 NY</span>
+        </div>
+      </div>
+
       <!-- Integrated 6 Gold-Native Playbooks Matrix inside #blueprint -->
       <div class="bp-strategy-matrix" id="bp-strategy-matrix"></div>
 
@@ -1424,11 +1496,11 @@
 
         <div class="pb-session-grid">
           <div class="pb-meta-box">
-            <span class="pb-sec-label">Optimal Sessions (UTC)</span>
+            <span class="pb-sec-label">Optimal Sessions (Local Time)</span>
             <strong id="pb-drawer-utc" class="font-mono">—</strong>
           </div>
           <div class="pb-meta-box">
-            <span class="pb-sec-label">EST Killzone Reference</span>
+            <span class="pb-sec-label">Institutional NY Reference</span>
             <strong id="pb-drawer-est" class="font-mono">—</strong>
           </div>
           <div class="pb-meta-box pb-avoid-box">

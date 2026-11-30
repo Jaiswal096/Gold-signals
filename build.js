@@ -6,10 +6,12 @@ if (!fs.existsSync(dist)) {
   fs.mkdirSync(dist, { recursive: true });
 }
 
-const files = ['index.html', 'style.css', 'app.js', 'README.md'];
+const files = ['index.html', 'style.css', 'app.js', 'README.md', 'src/utils/timezone.js'];
 for (const file of files) {
   if (fs.existsSync(file)) {
-    fs.copyFileSync(file, path.join(dist, file));
+    const dest = path.join(dist, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(file, dest);
     console.log(`Copied ${file} -> dist/${file}`);
   }
 }
