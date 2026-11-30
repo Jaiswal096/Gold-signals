@@ -72,6 +72,8 @@ document.addEventListener('DOMContentLoaded', () => {
     lwCandleSeries: null,
     lwSeries: {},
     calcSeeded: false,
+    calcDirection: 'BUY',
+    strategyFilter: 'ALL',
   };
 
   let spotPollTimerId = null;
@@ -98,38 +100,67 @@ document.addEventListener('DOMContentLoaded', () => {
   /* ========================================================================
      2. HASH-QUERY ROUTE PARSER & TIMEFRAME MAPPING
      ======================================================================== */
+  const ROUTE_ALIASES = {
+    terminal: 'terminal',
+    strategies: 'strategies',
+    'strategy-library': 'strategies',
+    library: 'strategies',
+    engine: 'engine',
+    calculator: 'calculator',
+    risk: 'calculator',
+    calc: 'calculator',
+    'risk-calculator': 'calculator',
+    'risk-sl-tp': 'calculator',
+    'sl-tp': 'calculator',
+    blueprint: 'blueprint',
+    roadmap: 'blueprint',
+    api: 'blueprint',
+  };
+
+  function resolveRoute(candidate) {
+    const clean = String(candidate || '').trim().toLowerCase();
+    const mapped = ROUTE_ALIASES[clean] || clean || 'terminal';
+    return document.getElementById(`tab-${mapped}`) ? mapped : 'terminal';
+  }
+
   /**
-   * Parses hash-based routes like `#terminal?tf=M5` cleanly even when
-   * `window.location.search` is empty.
+   * Centralized Hash-Query parser (`#blueprint?tf=M5`, `#risk?tf=H1`, `#terminal?tf=M5`).
+   * Extracts route, canonical timeframe, TradingView interval, and URLSearchParams
+   * cleanly even when `window.location.search` is empty.
    */
-  function parseHashRoute(hashStr = window.location.hash, searchStr = window.location.search) {
-    const cleaned = String(hashStr || '').replace(/^#\/?/, '');
-    const qIdx = cleaned.indexOf('?');
-    const routeSegment = (qIdx >= 0 ? cleaned.slice(0, qIdx) : cleaned).trim().toLowerCase();
-    const hashQuery = qIdx >= 0 ? cleaned.slice(qIdx + 1) : '';
-    const params = new URLSearchParams(hashQuery);
+  function parseHashUrl(hashStr = window.location.hash, searchStr = window.location.search) {
+    const clean = String(hashStr || '#terminal').replace(/^#\/?/, '');
+    const [routeSegment = '', queryString = ''] = clean.split('?');
+    const routePath = routeSegment.trim().toLowerCase();
+    const params = new URLSearchParams(queryString);
 
     if (!params.has('tf') && searchStr) {
       const searchParams = new URLSearchParams(searchStr);
       if (searchParams.has('tf')) params.set('tf', searchParams.get('tf'));
-      if (!routeSegment && searchParams.has('tab')) params.set('tab', searchParams.get('tab'));
+      if (!routePath && searchParams.has('tab')) params.set('tab', searchParams.get('tab'));
     }
 
-    const rawTf = (params.get('tf') || '').trim().toUpperCase();
+    const rawTf = (params.get('tf') || DEFAULT_TF).trim().toUpperCase();
     const tfWasValid = VALID_TFS.includes(rawTf);
     const tf = tfWasValid ? rawTf : DEFAULT_TF;
 
-    const rawRoute = routeSegment || (params.get('tab') || '').trim().toLowerCase() || 'terminal';
-    const route = document.getElementById(`tab-${rawRoute}`) ? rawRoute : 'terminal';
+    const requestedRoute = routePath || (params.get('tab') || '').trim().toLowerCase() || 'terminal';
+    const route = resolveRoute(requestedRoute);
 
     return {
       route,
+      requestedRoute,
       tf,
       tfWasValid,
       tvInterval: TV_INTERVAL_MAP[tf] || TV_INTERVAL_MAP[DEFAULT_TF],
       params,
     };
   }
+
+  function parseHashRoute(hashStr = window.location.hash, searchStr = window.location.search) {
+    return parseHashUrl(hashStr, searchStr);
+  }
+  window.parseHashUrl = parseHashUrl;
 
   function computeUtcMarketSession(now = new Date()) {
     const h = now.getUTCHours();
@@ -1083,6 +1114,10 @@ document.addEventListener('DOMContentLoaded', () => {
     renderFutureSetups();
     updateMacroStreamUI();
     updateBlueprintJsonPreview(data);
+    syncStrategiesAndBlueprintView();
+    if (!state.calcSeeded && state.signal) {
+      seedCalculatorFromMarket();
+    }
 
     if (state.lwChart && state.lwCandleSeries) {
       drawSMCOverlays();
@@ -2181,7 +2216,64 @@ document.addEventListener('DOMContentLoaded', () => {
     healthTickTimerId = setInterval(tick, 1000);
   }
 
-  function switchTab(target, updateUrl = true) {
+  function syncStrategiesAndBlueprintView() {
+    const tf = state.timeframe || DEFAULT_TF;
+    const setTxt = (id, txt) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = txt;
+    };
+
+    setTxt('strat-active-tf', tf);
+    setTxt('bp-active-tf', tf);
+    setTxt('blueprint-ep-live', `/api/signals/live?tf=${tf}`);
+    setTxt('blueprint-ep-spot', `/api/spot?tf=${tf}&include_candles=true`);
+
+    if (state.goldPrice != null) {
+      setTxt('strat-live-spot', formatPrice(state.goldPrice));
+    }
+    const atr = state.indicators?.atr14;
+    setTxt('strat-live-atr', atr != null && Number.isFinite(Number(atr)) ? Number(atr).toFixed(2) : '—');
+
+    const jumpBp = document.getElementById('btn-jump-blueprint');
+    if (jumpBp) jumpBp.setAttribute('href', `#blueprint?tf=${tf}`);
+    const bpStrat = document.getElementById('btn-bp-open-strategies');
+    if (bpStrat) bpStrat.setAttribute('href', `#strategies?tf=${tf}`);
+    const bpCalc = document.getElementById('btn-bp-open-calc');
+    if (bpCalc) bpCalc.setAttribute('href', `#risk?tf=${tf}`);
+
+    document.querySelectorAll('#tab-strategies .strat-tf-btn').forEach((btn) => {
+      const active = btn.getAttribute('data-tf') === tf;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
+    applyStrategyFilter(state.strategyFilter || 'ALL');
+  }
+
+  function applyStrategyFilter(filterMode = 'ALL') {
+    const mode = String(filterMode || 'ALL').toUpperCase();
+    state.strategyFilter = mode;
+    const tf = state.timeframe || DEFAULT_TF;
+
+    document.querySelectorAll('#strat-cat-filters [data-strat-filter]').forEach((btn) => {
+      const active = btn.getAttribute('data-strat-filter') === mode;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
+    const cards = document.querySelectorAll('#strategy-lib-grid .strategy-lib-card');
+    cards.forEach((card) => {
+      const cats = (card.getAttribute('data-strat-cats') || '').toUpperCase().split(/\s+/);
+      const tfs = (card.getAttribute('data-strat-tfs') || '').toUpperCase().split(/\s+/);
+      let visible = true;
+      if (mode === 'TF_MATCH') visible = tfs.includes(tf);
+      else if (mode !== 'ALL') visible = cats.includes(mode);
+      card.style.display = visible ? '' : 'none';
+    });
+  }
+
+  function switchTab(rawTarget, updateUrl = true) {
+    const target = resolveRoute(rawTarget);
     const tabBtn = document.querySelector(`.nav-tab[data-tab="${target}"]`);
     const content = document.getElementById(`tab-${target}`);
     if (!content) return;
@@ -2206,6 +2298,13 @@ document.addEventListener('DOMContentLoaded', () => {
           state.lwChart.timeScale().fitContent();
         }
       }, 50);
+    } else if (target === 'strategies' || target === 'blueprint') {
+      syncStrategiesAndBlueprintView();
+    } else if (target === 'calculator') {
+      const badge = document.getElementById('calc-tf-badge');
+      if (badge) badge.textContent = `ATR Risk • ${state.timeframe}`;
+      if (!state.calcSeeded) seedCalculatorFromMarket();
+      if (typeof window.__manusRecalcRisk === 'function') window.__manusRecalcRisk();
     }
     savePersistence();
   }
@@ -2244,9 +2343,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const tvBadge = document.getElementById('tv-active-tf');
     if (tvBadge) tvBadge.textContent = tf;
 
+    // 5. Sync Strategy Library, Blueprint & Calculator timeframe indicators
+    const calcBadge = document.getElementById('calc-tf-badge');
+    if (calcBadge) calcBadge.textContent = `ATR Risk • ${tf}`;
+    syncStrategiesAndBlueprintView();
+
     savePersistence();
 
-    // 5. Sync URL hash (`#terminal?tf=<TF>`)
+    // 6. Sync URL hash (`#<tab>?tf=<TF>`)
     if (updateUrl) {
       const newHash = `#${state.currentTab || 'terminal'}?tf=${tf}`;
       if (window.location.hash !== newHash) history.replaceState(null, '', newHash);
@@ -2267,16 +2371,19 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function syncFromUrl(fetchImmediately = false) {
-    const parsed = parseHashRoute();
+    const parsed = parseHashUrl();
+    const prevTf = state.timeframe;
     switchTab(parsed.route, false);
 
     // Explicitly prefer valid hash ?tf=, otherwise fallback M5 (per spec)
     const targetTf = parsed.tfWasValid ? parsed.tf : DEFAULT_TF;
-    const canonicalHash = `#${parsed.route}?tf=${targetTf}`;
+    const hashRoute = ROUTE_ALIASES[parsed.requestedRoute] ? parsed.requestedRoute : parsed.route;
+    const canonicalHash = `#${hashRoute}?tf=${targetTf}`;
     if (window.location.hash !== canonicalHash) {
       history.replaceState(null, '', canonicalHash);
     }
-    setTimeframe(targetTf, false, fetchImmediately);
+    const shouldFetch = Boolean(fetchImmediately && targetTf !== prevTf);
+    setTimeframe(targetTf, false, shouldFetch);
   }
 
   function initNavigation() {
@@ -2666,27 +2773,137 @@ document.addEventListener('DOMContentLoaded', () => {
     calc();
   }
 
-  function seedCalculatorFromMarket() {
+  function toFiniteNumber(val) {
+    if (val === '' || val === null || val === undefined) return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  /**
+   * Pure institutional position sizing & SL/TP engine.
+   * Never fabricates silent fallback numbers when balance, risk %, entry, or SL are invalid.
+   */
+  function computeRiskLevels({ balance, riskPct, entry, sl, direction = 'BUY', rrTarget = 4 }) {
+    const dir = String(direction || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+    const b = toFiniteNumber(balance);
+    const rp = toFiniteNumber(riskPct);
+    const en = toFiniteNumber(entry);
+    const stop = toFiniteNumber(sl);
+    const rr = toFiniteNumber(rrTarget);
+
+    if (b === null || b <= 0) {
+      return { valid: false, error: 'Account Balance must be a positive USD value (> $0).', riskAmt: null, direction: dir };
+    }
+    if (rp === null || rp <= 0 || rp > 25) {
+      return { valid: false, error: 'Risk Per Trade must be between 0.05% and 25%.', riskAmt: null, direction: dir };
+    }
+    const riskAmt = b * (rp / 100);
+
+    if (en === null || en <= 0) {
+      return { valid: false, error: 'Enter a valid Entry Price (> 0) or click "Sync Spot".', riskAmt, direction: dir };
+    }
+    if (stop === null || stop <= 0) {
+      return { valid: false, error: 'Enter a valid Stop Loss Price (> 0) or click "Auto 1.5×ATR SL".', riskAmt, direction: dir };
+    }
+    if (Math.abs(en - stop) < 0.01) {
+      return { valid: false, error: 'Stop Loss cannot equal Entry Price (risk distance must be ≥ $0.01).', riskAmt, direction: dir };
+    }
+    if (dir === 'BUY' && stop >= en) {
+      return {
+        valid: false,
+        error: `Direction mismatch: BUY setups require Stop Loss ($${stop.toFixed(2)}) strictly below Entry ($${en.toFixed(2)}).`,
+        riskAmt,
+        direction: dir,
+      };
+    }
+    if (dir === 'SELL' && stop <= en) {
+      return {
+        valid: false,
+        error: `Direction mismatch: SELL setups require Stop Loss ($${stop.toFixed(2)}) strictly above Entry ($${en.toFixed(2)}).`,
+        riskAmt,
+        direction: dir,
+      };
+    }
+
+    const targetRr = rr !== null && rr >= 2 ? rr : 4;
+    const priceDist = Math.abs(en - stop);
+    const pipsDist = priceDist * 10;
+    const lots = riskAmt / (priceDist * 100);
+    const ounces = lots * 100;
+    const isBuy = dir === 'BUY';
+    const tp1 = isBuy ? en + priceDist * 2 : en - priceDist * 2;
+    const tp2 = isBuy ? en + priceDist * targetRr : en - priceDist * targetRr;
+    const tp3RR = Math.min(10, targetRr * 2);
+    const tp3 = isBuy ? en + priceDist * tp3RR : en - priceDist * tp3RR;
+
+    return {
+      valid: true,
+      error: null,
+      direction: dir,
+      riskAmt,
+      lots,
+      ounces,
+      priceDist,
+      pipsDist,
+      rrTarget: targetRr,
+      tp3RR,
+      tp1,
+      tp2,
+      tp3,
+      tp1Usd: riskAmt * 2,
+      tp2Usd: riskAmt * targetRr,
+      tp3Usd: riskAmt * tp3RR,
+    };
+  }
+  window.computeRiskLevels = computeRiskLevels;
+
+  function populateCalculatorFromSource({ preferSignal = true, atrMult = 1.5, rr = null, forceOverwrite = true } = {}) {
     const entryEl = document.getElementById('calc-entry');
     const slEl = document.getElementById('calc-sl');
     const atrEl = document.getElementById('calc-atr');
+    const rrEl = document.getElementById('calc-rr-target');
     if (!entryEl || !slEl) return;
 
-    const sig = state.signal || state.futureSetups[0];
-    const atr = state.indicators?.atr14 || 8.0;
+    const sig = preferSignal ? (state.signal || state.futureSetups[0]) : null;
+    const atr = Number(sig?.indicators?.atr14 || state.indicators?.atr14 || 8.0);
+    const canFillEntry = forceOverwrite || !entryEl.value;
+    const canFillSl = forceOverwrite || !slEl.value;
 
-    if (sig && !entryEl.value) {
-      entryEl.value = Number(sig.entry).toFixed(2);
-      slEl.value = Number(sig.stopLoss).toFixed(2);
-      if (atrEl) atrEl.value = Number(sig.indicators?.atr14 || atr).toFixed(2);
+    if (sig && Number.isFinite(Number(sig.entry)) && Number.isFinite(Number(sig.stopLoss))) {
+      const sigDir = String(sig.direction || '').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+      if (typeof window.__manusSetCalcDir === 'function') {
+        window.__manusSetCalcDir(sigDir, { mirrorSl: false, recalc: false });
+      } else {
+        state.calcDirection = sigDir;
+      }
+      if (canFillEntry) entryEl.value = Number(sig.entry).toFixed(2);
+      if (canFillSl) slEl.value = Number(sig.stopLoss).toFixed(2);
+      if (atrEl && (forceOverwrite || !atrEl.value)) atrEl.value = atr.toFixed(2);
       state.calcSeeded = true;
-    } else if (state.goldPrice && !entryEl.value) {
-      entryEl.value = state.goldPrice.toFixed(2);
-      slEl.value = (state.goldPrice - atr * 1.5).toFixed(2);
-      if (atrEl) atrEl.value = Number(atr).toFixed(2);
+    } else if (Number.isFinite(Number(state.goldPrice)) && Number(state.goldPrice) > 0) {
+      const spot = Number(state.goldPrice);
+      const isSell = state.calcDirection === 'SELL';
+      const mult = Number.isFinite(Number(atrMult)) && Number(atrMult) > 0 ? Number(atrMult) : 1.5;
+      if (canFillEntry) entryEl.value = spot.toFixed(2);
+      if (canFillSl) slEl.value = (isSell ? spot + atr * mult : spot - atr * mult).toFixed(2);
+      if (atrEl && (forceOverwrite || !atrEl.value)) atrEl.value = atr.toFixed(2);
       state.calcSeeded = true;
     }
-    document.getElementById('btn-recalc')?.click();
+
+    if (rr && rrEl) {
+      const targetStr = String(rr);
+      if ([...rrEl.options].some((o) => o.value === targetStr)) {
+        rrEl.value = targetStr;
+      }
+    }
+
+    if (typeof window.__manusRecalcRisk === 'function') {
+      window.__manusRecalcRisk();
+    }
+  }
+
+  function seedCalculatorFromMarket() {
+    populateCalculatorFromSource({ preferSignal: true, forceOverwrite: false });
   }
 
   function initCalculator() {
@@ -2700,49 +2917,252 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     if (!fields.balance) return;
 
+    const set = (id, text) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = text;
+    };
+
+    const bannerEl = document.getElementById('calc-validation-banner');
+    const dirStatusEl = document.getElementById('calc-dir-status-badge');
+    const buyBtn = document.getElementById('calc-dir-buy');
+    const sellBtn = document.getElementById('calc-dir-sell');
+
+    const syncRiskPresetPills = () => {
+      const curr = toFiniteNumber(fields.riskPct?.value);
+      document.querySelectorAll('.risk-preset-pill[data-risk-pct]').forEach((btn) => {
+        const val = toFiniteNumber(btn.getAttribute('data-risk-pct'));
+        const active = curr !== null && val !== null && Math.abs(curr - val) < 0.001;
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    };
+
+    const setCalcDirection = (dir, { mirrorSl = true, recalc = true } = {}) => {
+      const norm = String(dir || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
+      state.calcDirection = norm;
+
+      if (buyBtn) {
+        buyBtn.classList.toggle('active', norm === 'BUY');
+        buyBtn.setAttribute('aria-pressed', norm === 'BUY' ? 'true' : 'false');
+      }
+      if (sellBtn) {
+        sellBtn.classList.toggle('active', norm === 'SELL');
+        sellBtn.setAttribute('aria-pressed', norm === 'SELL' ? 'true' : 'false');
+      }
+      if (dirStatusEl) {
+        dirStatusEl.textContent = `${norm} SETUP`;
+        dirStatusEl.className = `badge-tag ${norm === 'SELL' ? 'calc-status-sell' : 'calc-status-buy'}`;
+      }
+
+      if (mirrorSl) {
+        const en = toFiniteNumber(fields.entry?.value);
+        const st = toFiniteNumber(fields.sl?.value);
+        if (en !== null && st !== null && Math.abs(en - st) >= 0.01) {
+          const dist = Math.abs(en - st);
+          if (norm === 'BUY' && st > en) fields.sl.value = (en - dist).toFixed(2);
+          else if (norm === 'SELL' && st < en) fields.sl.value = (en + dist).toFixed(2);
+        }
+      }
+
+      if (recalc) calc();
+    };
+
     const calc = () => {
-      const balance = parseFloat(fields.balance.value) || 10000;
-      const riskPct = parseFloat(fields.riskPct.value) || 1.0;
-      const atr = parseFloat(fields.atr?.value) || (state.indicators?.atr14 || 8.0);
-      const entry = parseFloat(fields.entry.value) || state.goldPrice;
-      const sl = parseFloat(fields.sl.value) || (entry ? entry - atr * 1.5 : null);
-      const rrTarget = parseInt(fields.rrTarget?.value || '4', 10) || 4;
+      syncRiskPresetPills();
+      const res = computeRiskLevels({
+        balance: fields.balance.value,
+        riskPct: fields.riskPct.value,
+        entry: fields.entry.value,
+        sl: fields.sl.value,
+        direction: state.calcDirection,
+        rrTarget: fields.rrTarget?.value || '4',
+      });
 
-      const riskAmt = balance * (riskPct / 100);
-      const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
-      set('calc-risk-amount', `$${riskAmt.toFixed(2)}`);
+      set('calc-risk-amount', res.riskAmt !== null ? `$${res.riskAmt.toFixed(2)}` : '—');
 
-      if (!entry || !sl || Math.abs(entry - sl) <= 0) {
-        ['out-lots', 'out-pips', 'out-tp1', 'out-tp2', 'out-tp3'].forEach((id) => set(id, '—'));
+      if (!res.valid) {
+        if (bannerEl) {
+          bannerEl.textContent = `⚠ ${res.error}`;
+          bannerEl.style.display = 'flex';
+        }
+        [
+          'out-lots', 'out-ounces', 'out-pips', 'out-dist-usd',
+          'out-tp1', 'out-tp1-sub', 'out-tp2', 'out-tp2-sub',
+          'out-tp3', 'out-tp3-sub', 'out-reward-usd', 'out-reward-sub',
+        ].forEach((id) => set(id, '—'));
         return;
       }
 
-      const priceDist = Math.abs(entry - sl);
-      const pipsDist = priceDist * 10;
-      const lots = riskAmt / (priceDist * 100);
-      const isBuy = entry > sl;
-      const tp1 = isBuy ? entry + priceDist * 2 : entry - priceDist * 2;
-      const tp2 = isBuy ? entry + priceDist * rrTarget : entry - priceDist * rrTarget;
-      const tp3RR = Math.min(10, rrTarget * 2);
-      const tp3 = isBuy ? entry + priceDist * tp3RR : entry - priceDist * tp3RR;
+      if (bannerEl) {
+        bannerEl.textContent = '';
+        bannerEl.style.display = 'none';
+      }
 
-      set('out-lots', `${lots.toFixed(2)} Lots`);
-      set('out-ounces', `${(lots * 100).toFixed(0)} Ounces of Gold`);
-      set('out-pips', `${pipsDist.toFixed(1)} Pips`);
-      set('out-dist-usd', `$${priceDist.toFixed(2)} Price Distance`);
-      set('out-tp1', formatPrice(tp1));
-      set('out-tp1-sub', `+${(pipsDist * 2).toFixed(0)} Pips (Close 50%)`);
-      set('out-tp2', formatPrice(tp2));
-      set('out-tp2-sub', `+${(pipsDist * rrTarget).toFixed(0)} Pips (1:${rrTarget} Runner)`);
-      set('out-tp3', formatPrice(tp3));
-      set('out-tp3-sub', `+${(pipsDist * tp3RR).toFixed(0)} Pips (1:${tp3RR} Max HTF)`);
+      set('out-lots', `${res.lots.toFixed(2)} Lots`);
+      set('out-ounces', `${res.ounces.toFixed(1)} Ounces of Gold`);
+      set('out-pips', `${res.pipsDist.toFixed(1)} Pips`);
+      set('out-dist-usd', `$${res.priceDist.toFixed(2)} Risk Distance`);
+      set('out-tp1', formatPrice(res.tp1));
+      set('out-tp1-sub', `+${(res.pipsDist * 2).toFixed(0)} Pips (Close 50%)`);
+      set('out-tp2', formatPrice(res.tp2));
+      set('out-tp2-sub', `+${(res.pipsDist * res.rrTarget).toFixed(0)} Pips (1:${res.rrTarget} Target)`);
+      set('out-tp3', formatPrice(res.tp3));
+      set('out-tp3-sub', `+${(res.pipsDist * res.tp3RR).toFixed(0)} Pips (1:${res.tp3RR} Max HTF)`);
+      set('out-reward-usd', `+$${res.tp2Usd.toFixed(2)}`);
+      set('out-reward-sub', `TP1: +$${res.tp1Usd.toFixed(0)} • TP3: +$${res.tp3Usd.toFixed(0)}`);
     };
 
+    window.__manusSetCalcDir = setCalcDirection;
+    window.__manusRecalcRisk = calc;
+    window.__manusLoadCalcProfile = ({ rr, atrMult, stratName } = {}) => {
+      populateCalculatorFromSource({ preferSignal: false, atrMult: atrMult || 1.5, rr, forceOverwrite: true });
+      if (stratName) showNotification(`Loaded ${stratName} profile (1:${rr || 4} RR, ${atrMult || 1.5}× ATR)`);
+    };
+
+    buyBtn?.addEventListener('click', () => setCalcDirection('BUY', { mirrorSl: true, recalc: true }));
+    sellBtn?.addEventListener('click', () => setCalcDirection('SELL', { mirrorSl: true, recalc: true }));
+
+    document.querySelectorAll('.risk-preset-pill[data-risk-pct]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        fields.riskPct.value = btn.getAttribute('data-risk-pct') || '1.0';
+        calc();
+      });
+    });
+
+    document.getElementById('btn-calc-sync-spot')?.addEventListener('click', () => {
+      if (!state.goldPrice) {
+        showNotification('Waiting for live XAU/USD spot price...');
+        return;
+      }
+      populateCalculatorFromSource({ preferSignal: false, atrMult: 1.5, forceOverwrite: true });
+      showNotification(`Calculator synced to spot ${formatPrice(state.goldPrice)}`);
+    });
+
+    document.getElementById('btn-calc-load-signal')?.addEventListener('click', () => {
+      const sig = state.signal || state.futureSetups[0];
+      if (!sig) {
+        showNotification('No active setup available on this timeframe yet.');
+        return;
+      }
+      populateCalculatorFromSource({ preferSignal: true, forceOverwrite: true });
+      showNotification(`Loaded ${sig.direction} setup @ ${formatPrice(sig.entry)}`);
+    });
+
+    document.getElementById('btn-calc-auto-sl')?.addEventListener('click', () => {
+      const spot = Number(state.goldPrice || 0);
+      const en = toFiniteNumber(fields.entry.value) || (spot > 0 ? spot : null);
+      if (en === null || en <= 0) {
+        showNotification('Enter an Entry Price or sync live spot first.');
+        return;
+      }
+      if (!fields.entry.value) fields.entry.value = en.toFixed(2);
+      const atr = toFiniteNumber(fields.atr?.value) || Number(state.indicators?.atr14 || 8.0);
+      if (fields.atr && !fields.atr.value) fields.atr.value = atr.toFixed(2);
+      const isSell = state.calcDirection === 'SELL';
+      fields.sl.value = (isSell ? en + atr * 1.5 : en - atr * 1.5).toFixed(2);
+      calc();
+    });
+
     Object.values(fields).forEach((el) => {
-      if (el) { el.addEventListener('input', calc); el.addEventListener('change', calc); }
+      if (el) {
+        el.addEventListener('input', calc);
+        el.addEventListener('change', calc);
+      }
     });
     document.getElementById('btn-recalc')?.addEventListener('click', calc);
+
+    const badge = document.getElementById('calc-tf-badge');
+    if (badge) badge.textContent = `ATR Risk • ${state.timeframe}`;
+    setCalcDirection(state.calcDirection || 'BUY', { mirrorSl: false, recalc: false });
     calc();
+  }
+
+  function initStrategyLibrary() {
+    document.querySelectorAll('#strat-cat-filters [data-strat-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyStrategyFilter(btn.getAttribute('data-strat-filter') || 'ALL');
+      });
+    });
+
+    document.querySelectorAll('#tab-strategies .strat-tf-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tf = btn.getAttribute('data-tf');
+        if (tf) setTimeframe(tf, true, true);
+      });
+    });
+
+    document.querySelectorAll('#tab-strategies .strat-apply-term').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const prefTf = btn.getAttribute('data-pref-tf') || state.timeframe;
+        switchTab('terminal', true);
+        if (prefTf !== state.timeframe) {
+          setTimeframe(prefTf, true, true);
+        }
+        setTimeout(() => {
+          const feedEl = document.getElementById('live-signals-section');
+          if (feedEl) feedEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      });
+    });
+
+    document.querySelectorAll('#tab-strategies .strat-send-calc').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rr = parseInt(btn.getAttribute('data-rr') || '4', 10);
+        const atrMult = parseFloat(btn.getAttribute('data-atr-mult') || '1.5');
+        const stratName = btn.getAttribute('data-strat-name') || 'Strategy Preset';
+        switchTab('calculator', true);
+        if (typeof window.__manusLoadCalcProfile === 'function') {
+          window.__manusLoadCalcProfile({ rr, atrMult, stratName });
+        }
+      });
+    });
+
+    syncStrategiesAndBlueprintView();
+  }
+
+  function initBlueprintApiExplorer() {
+    const testBtn = document.getElementById('btn-test-blueprint-api');
+    const statusBadge = document.getElementById('bp-api-status');
+    const jsonEl = document.getElementById('json-preview-content');
+    if (!testBtn) return;
+
+    testBtn.addEventListener('click', async () => {
+      const tf = state.timeframe || DEFAULT_TF;
+      const endpoint = `/api/signals/live?tf=${encodeURIComponent(tf)}`;
+      testBtn.disabled = true;
+      if (statusBadge) {
+        statusBadge.textContent = `TESTING ${tf}...`;
+        statusBadge.style.color = '#f5c242';
+      }
+      try {
+        const res = await fetch(endpoint, { signal: AbortSignal.timeout(8000) });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(payload?.error || `HTTP ${res.status}`);
+        }
+        updateBlueprintJsonPreview(payload);
+        if (statusBadge) {
+          statusBadge.textContent = `200 OK • ${tf}`;
+          statusBadge.style.color = '#10b981';
+        }
+        showNotification(`Blueprint API live check succeeded (${tf})`);
+      } catch (err) {
+        if (statusBadge) {
+          statusBadge.textContent = `ERR • ${tf}`;
+          statusBadge.style.color = '#ef4444';
+        }
+        if (jsonEl) {
+          jsonEl.textContent = JSON.stringify({
+            endpoint,
+            ok: false,
+            error: err?.message || 'Network request failed',
+          }, null, 2);
+        }
+        showNotification(`API test failed: ${err?.message || 'Error'}`);
+      } finally {
+        testBtn.disabled = false;
+      }
+    });
   }
 
   /* ========================================================================
@@ -2834,16 +3254,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('btn-open-calc')?.addEventListener('click', () => {
       switchTab('calculator', true);
-      const s = state.signal || state.futureSetups[0];
-      if (s) {
-        const eEl = document.getElementById('calc-entry');
-        const sEl = document.getElementById('calc-sl');
-        const aEl = document.getElementById('calc-atr');
-        if (eEl) eEl.value = Number(s.entry).toFixed(2);
-        if (sEl) sEl.value = Number(s.stopLoss).toFixed(2);
-        if (aEl && s.indicators?.atr14) aEl.value = Number(s.indicators.atr14).toFixed(2);
-        document.getElementById('btn-recalc')?.click();
-      }
+      populateCalculatorFromSource({ preferSignal: true, forceOverwrite: true });
     });
 
     document.getElementById('btn-copy-json')?.addEventListener('click', () => {
@@ -3028,6 +3439,8 @@ document.addEventListener('DOMContentLoaded', () => {
     initNewsEngine();
     initSimulator();
     initCalculator();
+    initStrategyLibrary();
+    initBlueprintApiExplorer();
     initActionButtons();
     initUserDrawingsUI();
 

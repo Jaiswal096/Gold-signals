@@ -791,16 +791,34 @@
     <!-- ================================================================ -->
     <section class="tab-content" id="tab-strategies">
 
-      <div class="section-heading">
-        <h2>Institutional Strategy Library</h2>
-        <p>Four SMC & Pro-Trader strategies powering the MANUS MAX signal engine. Each strategy includes specific entry
-          rules, timeframe requirements, and kill zone windows.</p>
+      <div class="section-heading strategy-top-header">
+        <div>
+          <h2>Institutional Strategy Library</h2>
+          <p>Four SMC &amp; Pro-Trader strategies powering the MANUS MAX signal engine — interactive playbook filters, live session readiness, and 1-click calculator presets.</p>
+        </div>
+        <div class="strat-live-telemetry">
+          <span class="strat-tel-chip font-mono">TF: <strong id="strat-active-tf" class="text-gold">M5</strong></span>
+          <span class="strat-tel-chip font-mono">Spot: <strong id="strat-live-spot" class="live-price-ref">$—</strong></span>
+          <span class="strat-tel-chip font-mono">ATR(14): <strong id="strat-live-atr" class="text-purple">—</strong></span>
+        </div>
       </div>
 
-      <div class="strategy-lib-grid">
+      <div class="strategy-filter-bar" id="strategy-filter-bar">
+        <div class="strat-cat-pills" id="strat-cat-filters" role="group" aria-label="Filter Strategies">
+          <button type="button" class="filter-pill active" data-strat-filter="ALL">All Strategies (4)</button>
+          <button type="button" class="filter-pill" data-strat-filter="TF_MATCH">Synced Timeframe</button>
+          <button type="button" class="filter-pill" data-strat-filter="SMC">SMC / Liquidity</button>
+          <button type="button" class="filter-pill" data-strat-filter="SESSION">Session / Time-Based</button>
+        </div>
+        <a href="#blueprint?tf=M5" class="btn btn-outline btn-xs" id="btn-jump-blueprint">
+          <i data-lucide="file-code-2"></i> Open Blueprint &amp; API
+        </a>
+      </div>
+
+      <div class="strategy-lib-grid" id="strategy-lib-grid">
 
         <!-- STRATEGY 1: ICT Power of 3 A-M-D -->
-        <div class="strategy-lib-card">
+        <div class="strategy-lib-card" data-strat-id="ict_amd" data-strat-cats="SMC SESSION" data-strat-tfs="M5 M15 H4 D1" data-strat-rr="4" data-strat-atr-mult="1.5">
           <div class="strat-header">
             <div class="strat-icon strat-icon-ict"><i data-lucide="triangle"></i></div>
             <div class="strat-title-group">
@@ -808,7 +826,9 @@
               <div class="strat-source"><i data-lucide="youtube"></i> Michael Huddleston (ICT)</div>
             </div>
             <div class="strat-tf-tags">
-              <span class="strat-tf">D1</span><span class="strat-tf">H4</span><span class="strat-tf">M15</span>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="M5">M5</button>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="M15">M15</button>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="H4">H4</button>
             </div>
           </div>
 
@@ -847,14 +867,20 @@
             <div class="strat-rule-item"><span class="strat-rule-num">04</span>Target NY session HTF liquidity pool for
               200–400 pip distribution</div>
           </div>
-          <div style="display:flex;align-items:center;justify-content:space-between;">
-            <span class="step-status status-in-progress"><i data-lucide="zap"></i> Active Strategy</span>
-            <span id="amd-current-phase" style="font-size:11px;color:var(--text-dim);">Phase: Calculating…</span>
+          <div class="strat-card-footer">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span class="step-status status-in-progress"><i data-lucide="zap"></i> Active Strategy</span>
+              <span id="amd-current-phase" style="font-size:11px;color:var(--text-dim);">Phase: Calculating…</span>
+            </div>
+            <div class="strat-card-actions">
+              <button type="button" class="btn btn-outline btn-xs strat-apply-term" data-pref-tf="M15">Terminal Scan</button>
+              <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-rr="4" data-atr-mult="1.5" data-strat-name="ICT A-M-D">Size in Risk Calc</button>
+            </div>
           </div>
         </div>
 
         <!-- STRATEGY 2: Raja Banks Clean Traffic -->
-        <div class="strategy-lib-card">
+        <div class="strategy-lib-card" data-strat-id="clean_traffic" data-strat-cats="SMC" data-strat-tfs="M30 H1" data-strat-rr="2" data-strat-atr-mult="1.2">
           <div class="strat-header">
             <div class="strat-icon strat-icon-raja"><i data-lucide="road"></i></div>
             <div class="strat-title-group">
@@ -862,7 +888,8 @@
               <div class="strat-source"><i data-lucide="youtube"></i> Raja Banks (YouTube)</div>
             </div>
             <div class="strat-tf-tags">
-              <span class="strat-tf">H1</span><span class="strat-tf">M30</span>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="M30">M30</button>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="H1">H1</button>
             </div>
           </div>
 
@@ -888,11 +915,17 @@
             <div class="strat-rule-item"><span class="strat-rule-num">04</span>Enter on first candle reaction at zone
               boundary. Target: 20–50 pip scalp</div>
           </div>
-          <span class="step-status status-done"><i data-lucide="check"></i> Zones Scanned</span>
+          <div class="strat-card-footer">
+            <span class="step-status status-done"><i data-lucide="check"></i> Zones Scanned</span>
+            <div class="strat-card-actions">
+              <button type="button" class="btn btn-outline btn-xs strat-apply-term" data-pref-tf="M30">Terminal Scan</button>
+              <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-rr="2" data-atr-mult="1.2" data-strat-name="Clean Traffic">Size in Risk Calc</button>
+            </div>
+          </div>
         </div>
 
         <!-- STRATEGY 3: Ali (Vidollar) Fresh Supply/Demand -->
-        <div class="strategy-lib-card">
+        <div class="strategy-lib-card" data-strat-id="fresh_sd" data-strat-cats="SMC" data-strat-tfs="M15 H1 H4" data-strat-rr="3" data-strat-atr-mult="1.5">
           <div class="strat-header">
             <div class="strat-icon strat-icon-ali"><i data-lucide="layers"></i></div>
             <div class="strat-title-group">
@@ -900,7 +933,9 @@
               <div class="strat-source"><i data-lucide="youtube"></i> Ali Hassan (Vidollar)</div>
             </div>
             <div class="strat-tf-tags">
-              <span class="strat-tf">H4</span><span class="strat-tf">H1</span><span class="strat-tf">M15</span>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="M15">M15</button>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="H1">H1</button>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="H4">H4</button>
             </div>
           </div>
 
@@ -919,16 +954,22 @@
             <div class="strat-rule-item"><span class="strat-rule-num">04</span>Enter after confirmation candle
               (Engulfing / Pin Bar) on M5 or M15 within fresh zone</div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <span class="step-status status-done"><i data-lucide="check"></i> Fresh Zones Mapped</span>
-            <span class="step-status"
-              style="background:rgba(139,92,246,0.12);color:var(--purple);border:1px solid rgba(139,92,246,0.3);"><i
-                data-lucide="search"></i> Scanning Liq Grab</span>
+          <div class="strat-card-footer">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <span class="step-status status-done"><i data-lucide="check"></i> Fresh Zones Mapped</span>
+              <span class="step-status"
+                style="background:rgba(139,92,246,0.12);color:var(--purple);border:1px solid rgba(139,92,246,0.3);"><i
+                  data-lucide="search"></i> Scanning Liq Grab</span>
+            </div>
+            <div class="strat-card-actions">
+              <button type="button" class="btn btn-outline btn-xs strat-apply-term" data-pref-tf="H1">Terminal Scan</button>
+              <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-rr="3" data-atr-mult="1.5" data-strat-name="Fresh S/D">Size in Risk Calc</button>
+            </div>
           </div>
         </div>
 
         <!-- STRATEGY 4: ICT Silver Bullet -->
-        <div class="strategy-lib-card">
+        <div class="strategy-lib-card" data-strat-id="silver_bullet" data-strat-cats="SMC SESSION" data-strat-tfs="M1 M5 M15" data-strat-rr="3" data-strat-atr-mult="1.3">
           <div class="strat-header">
             <div class="strat-icon strat-icon-silver"><i data-lucide="crosshair"></i></div>
             <div class="strat-title-group">
@@ -936,7 +977,9 @@
               <div class="strat-source"><i data-lucide="youtube"></i> Michael Huddleston (ICT)</div>
             </div>
             <div class="strat-tf-tags">
-              <span class="strat-tf">M5</span><span class="strat-tf">M15</span>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="M1">M1</button>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="M5">M5</button>
+              <button type="button" class="strat-tf strat-tf-btn" data-tf="M15">M15</button>
             </div>
           </div>
 
@@ -969,8 +1012,14 @@
             <div class="strat-rule-item"><span class="strat-rule-num">04</span>SL below FVG low. TP at previous session
               high/low or next HTF OB</div>
           </div>
-          <span class="step-status status-in-progress" id="sb-overall-status"><i data-lucide="clock"></i> Monitoring
-            Windows</span>
+          <div class="strat-card-footer">
+            <span class="step-status status-in-progress" id="sb-overall-status"><i data-lucide="clock"></i> Monitoring
+              Windows</span>
+            <div class="strat-card-actions">
+              <button type="button" class="btn btn-outline btn-xs strat-apply-term" data-pref-tf="M5">Terminal Scan</button>
+              <button type="button" class="btn btn-gold btn-xs strat-send-calc" data-rr="3" data-atr-mult="1.3" data-strat-name="Silver Bullet">Size in Risk Calc</button>
+            </div>
+          </div>
         </div>
 
       </div>
@@ -1144,40 +1193,71 @@
     <section class="tab-content" id="tab-calculator">
       <div class="calc-grid">
         <div class="glass-card calc-card">
-          <div class="card-header">
+          <div class="card-header calc-card-header">
             <div class="chart-title">
               <i data-lucide="calculator" class="text-gold"></i>
-              <span>Institutional Position & Risk Engine</span>
+              <span>Institutional Position &amp; Risk Engine</span>
             </div>
-            <span class="badge-tag">ATR Risk Engine</span>
+            <span class="badge-tag" id="calc-tf-badge">ATR Risk • M5</span>
           </div>
+
           <div class="calc-body">
-            <div class="calc-field-group">
-              <label>Account Balance ($):</label>
-              <input type="number" id="calc-balance" value="10000" step="500" class="calc-input" />
+            <!-- Direction & Quick Sync Bar -->
+            <div class="calc-toolbar">
+              <div class="calc-dir-group" role="group" aria-label="Trade Direction">
+                <button type="button" class="calc-dir-pill calc-dir-buy active" id="calc-dir-buy" data-calc-dir="BUY">▲ BUY</button>
+                <button type="button" class="calc-dir-pill calc-dir-sell" id="calc-dir-sell" data-calc-dir="SELL">▼ SELL</button>
+              </div>
+              <div class="calc-sync-actions">
+                <button type="button" class="btn btn-outline btn-xs" id="btn-calc-sync-spot" title="Fill Entry &amp; SL from live XAU/USD spot + ATR">Sync Spot</button>
+                <button type="button" class="btn btn-outline btn-xs" id="btn-calc-load-signal" title="Fill inputs from currently selected signal">Active Setup</button>
+              </div>
             </div>
+
+            <div class="calc-validation-banner" id="calc-validation-banner" style="display:none;" role="alert"></div>
+
             <div class="calc-field-group">
-              <label>Risk Per Trade (%):</label>
+              <label for="calc-balance">Account Balance ($):</label>
+              <input type="number" id="calc-balance" value="10000" min="1" step="100" inputmode="decimal" class="calc-input font-mono tabular-nums" />
+            </div>
+
+            <div class="calc-field-group">
+              <div class="calc-label-row">
+                <label for="calc-risk-pct">Risk Per Trade (%):</label>
+                <div class="calc-risk-presets">
+                  <button type="button" class="risk-preset-pill" data-risk-pct="0.5">0.5%</button>
+                  <button type="button" class="risk-preset-pill active" data-risk-pct="1.0">1%</button>
+                  <button type="button" class="risk-preset-pill" data-risk-pct="2.0">2%</button>
+                  <button type="button" class="risk-preset-pill" data-risk-pct="3.0">3%</button>
+                </div>
+              </div>
               <div class="input-with-sub">
-                <input type="number" id="calc-risk-pct" value="1.0" step="0.1" max="5.0" class="calc-input" />
-                <span class="sub-text">Risk Amount: <strong class="text-ruby font-mono"
+                <input type="number" id="calc-risk-pct" value="1.0" min="0.05" max="25.0" step="0.1" inputmode="decimal" class="calc-input font-mono tabular-nums" />
+                <span class="sub-text">Risk Amount: <strong class="text-ruby font-mono tabular-nums"
                     id="calc-risk-amount">$100.00</strong></span>
               </div>
             </div>
+
             <div class="calc-field-group">
-              <label>Entry Price ($):</label>
-              <input type="number" id="calc-entry" value="" placeholder="Auto-filled from live spot" step="0.10" class="calc-input font-mono" />
+              <label for="calc-entry">Entry Price ($):</label>
+              <input type="number" id="calc-entry" value="" min="1" step="0.01" inputmode="decimal" placeholder="Auto-filled from live spot" class="calc-input font-mono tabular-nums" />
             </div>
+
             <div class="calc-field-group">
-              <label>Stop Loss Price ($):</label>
-              <input type="number" id="calc-sl" value="" placeholder="Auto-filled from signal SL" step="0.10" class="calc-input font-mono" />
+              <div class="calc-label-row">
+                <label for="calc-sl">Stop Loss Price ($):</label>
+                <button type="button" class="btn btn-outline btn-xs" id="btn-calc-auto-sl" title="Set Stop Loss to Entry ± 1.5 × ATR">Auto 1.5×ATR SL</button>
+              </div>
+              <input type="number" id="calc-sl" value="" min="1" step="0.01" inputmode="decimal" placeholder="Auto-filled from signal SL" class="calc-input font-mono tabular-nums" />
             </div>
+
             <div class="calc-field-group">
-              <label>Current ATR (14-Period):</label>
-              <input type="number" id="calc-atr" value="" placeholder="Live ATR(14)" step="0.10" class="calc-input font-mono" />
+              <label for="calc-atr">Current ATR (14-Period):</label>
+              <input type="number" id="calc-atr" value="" min="0.1" step="0.05" inputmode="decimal" placeholder="Live ATR(14)" class="calc-input font-mono tabular-nums" />
             </div>
+
             <div class="calc-field-group">
-              <label>RR Target (Min 1:2):</label>
+              <label for="calc-rr-target">RR Target (Min 1:2):</label>
               <select class="sim-select" id="calc-rr-target">
                 <option value="2">1:2 (Minimum — Standard)</option>
                 <option value="3">1:3 (Good — Multiple TF)</option>
@@ -1187,9 +1267,9 @@
                 <option value="10">1:10 (Max — Macro HTF Pool Only)</option>
               </select>
             </div>
+
             <div class="calc-action-row">
-              <button class="btn btn-gold w-full" id="btn-recalc"><i data-lucide="refresh-cw"></i> Calculate Position &
-                Levels</button>
+              <button type="button" class="btn btn-gold w-full" id="btn-recalc"><i data-lucide="refresh-cw"></i> Calculate Position &amp; Levels</button>
             </div>
           </div>
         </div>
@@ -1198,35 +1278,41 @@
           <div class="card-header">
             <div class="chart-title">
               <i data-lucide="pie-chart" class="text-emerald"></i>
-              <span>Calculated Execution & Profit Levels</span>
+              <span>Calculated Execution &amp; Profit Levels</span>
             </div>
+            <span class="badge-tag" id="calc-dir-status-badge">BUY SETUP</span>
           </div>
           <div class="calc-out-body">
-            <div class="calc-out-grid">
+            <div class="calc-out-grid" id="calc-out-grid">
               <div class="calc-out-box">
                 <span class="lbl">Position Size</span>
-                <span class="val text-gold font-mono" id="out-lots">—</span>
+                <span class="val text-gold font-mono tabular-nums" id="out-lots">—</span>
                 <span class="sub" id="out-ounces">— Ounces of Gold</span>
               </div>
               <div class="calc-out-box">
                 <span class="lbl">SL Distance</span>
-                <span class="val text-ruby font-mono" id="out-pips">—</span>
+                <span class="val text-ruby font-mono tabular-nums" id="out-pips">—</span>
                 <span class="sub" id="out-dist-usd">— Price Distance</span>
               </div>
               <div class="calc-out-box">
                 <span class="lbl">Take Profit 1 (1:2)</span>
-                <span class="val text-emerald font-mono" id="out-tp1">—</span>
+                <span class="val text-emerald font-mono tabular-nums" id="out-tp1">—</span>
                 <span class="sub" id="out-tp1-sub">+— Pips (Close 50%)</span>
               </div>
               <div class="calc-out-box">
                 <span class="lbl">Take Profit 2 (Dynamic)</span>
-                <span class="val text-gold font-mono" id="out-tp2">—</span>
+                <span class="val text-gold font-mono tabular-nums" id="out-tp2">—</span>
                 <span class="sub" id="out-tp2-sub">+— Pips (Runner)</span>
               </div>
               <div class="calc-out-box">
                 <span class="lbl">Take Profit 3 (HTF Max)</span>
-                <span class="val font-mono" id="out-tp3" style="color:var(--gold-bright);">—</span>
+                <span class="val font-mono tabular-nums" id="out-tp3" style="color:var(--gold-bright);">—</span>
                 <span class="sub" id="out-tp3-sub">+— Pips (Major Pool)</span>
+              </div>
+              <div class="calc-out-box">
+                <span class="lbl">Projected Gain (TP1 / TP2 / TP3)</span>
+                <span class="val text-emerald font-mono tabular-nums" id="out-reward-usd">—</span>
+                <span class="sub" id="out-reward-sub">100% sizing reward at targets</span>
               </div>
             </div>
 
@@ -1291,6 +1377,41 @@
     <!-- TAB 5: BLUEPRINT & API                                           -->
     <!-- ================================================================ -->
     <section class="tab-content" id="tab-blueprint">
+      <div class="blueprint-top-strip glass-card">
+        <div class="bp-top-left">
+          <div class="chart-title">
+            <i data-lucide="layers" class="text-gold"></i>
+            <span>Strategy Library Blueprint &amp; Live Engine Architecture</span>
+            <span class="tf-sync-pill font-mono" id="bp-active-tf">M5</span>
+          </div>
+          <p class="bp-top-sub">Canonical `SignalItem` data pipeline uniting SMC (OB / FVG / CHoCH), ICT Playbooks, Price Action, EMA 9/15 Ribbon, and Weighted Confidence Scoring.</p>
+        </div>
+        <div class="bp-top-actions">
+          <a href="#strategies?tf=M5" class="btn btn-outline btn-xs" id="btn-bp-open-strategies"><i data-lucide="book-open"></i> Strategy Playbooks</a>
+          <a href="#risk?tf=M5" class="btn btn-gold btn-xs" id="btn-bp-open-calc"><i data-lucide="calculator"></i> Risk Calculator</a>
+        </div>
+      </div>
+
+      <!-- Integrated Strategy Playbook Summary Strip inside #blueprint -->
+      <div class="bp-strategy-matrix" id="bp-strategy-matrix">
+        <div class="bp-strat-chip">
+          <span class="bp-strat-title text-gold">01 • ICT A-M-D Cycle</span>
+          <span class="bp-strat-desc">Asia Range → London Sweep → NY Expansion (1:2–1:6 RR)</span>
+        </div>
+        <div class="bp-strat-chip">
+          <span class="bp-strat-title text-emerald">02 • Clean Traffic Zones</span>
+          <span class="bp-strat-desc">M30/H1 unblocked liquidity corridors with ATR-verified SL</span>
+        </div>
+        <div class="bp-strat-chip">
+          <span class="bp-strat-title text-purple">03 • Fresh S/D + Liq Grab</span>
+          <span class="bp-strat-desc">Untested OB/FVG taps + Pin Bar / Engulfing confirmation</span>
+        </div>
+        <div class="bp-strat-chip">
+          <span class="bp-strat-title" style="color:var(--cyan);">04 • ICT Silver Bullet &amp; EMA 9/15</span>
+          <span class="bp-strat-desc">EST killzone windows + real-time EMA 9/15 crossover confluence</span>
+        </div>
+      </div>
+
       <div class="blueprint-grid">
 
         <div class="glass-card roadmap-card">
@@ -1374,18 +1495,22 @@
           <div class="card-header">
             <div class="chart-title">
               <i data-lucide="code-2" class="text-emerald"></i>
-              <span>Live Serverless API Endpoints & Payload</span>
+              <span>Live Serverless API Endpoints &amp; Payload</span>
             </div>
-            <button class="btn btn-sm btn-outline" id="btn-copy-json"><i data-lucide="copy"></i> Copy JSON</button>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <span class="badge-tag" id="bp-api-status">READY</span>
+              <button type="button" class="btn btn-sm btn-gold" id="btn-test-blueprint-api"><i data-lucide="play"></i> Run Live Test</button>
+              <button type="button" class="btn btn-sm btn-outline" id="btn-copy-json"><i data-lucide="copy"></i> Copy JSON</button>
+            </div>
           </div>
           <div class="api-body">
             <div class="endpoint-badge font-mono">
               <span class="method-get">GET</span>
-              <span class="url-text">/api/signals/live?tf=M15</span>
+              <span class="url-text" id="blueprint-ep-live">/api/signals/live?tf=M5</span>
             </div>
             <div class="endpoint-badge font-mono">
               <span class="method-get">GET</span>
-              <span class="url-text">/api/spot?tf=M15&amp;include_candles=true</span>
+              <span class="url-text" id="blueprint-ep-spot">/api/spot?tf=M5&amp;include_candles=true</span>
             </div>
             <div class="endpoint-badge font-mono">
               <span class="method-get">GET</span>

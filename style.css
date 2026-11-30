@@ -5088,3 +5088,344 @@ body.tv-enlarged-lock #tab-terminal.tab-content.active {
     display: inline-flex;
   }
 }
+
+/* ==========================================================================
+   v6.5 STRATEGY LIBRARY (#strategies), BLUEPRINT (#blueprint) & RISK CALC
+   ========================================================================== */
+
+/* Prevent horizontal overflow inside grids & long formula strings */
+.strategy-lib-card,
+.calc-card,
+.calc-output-card,
+.roadmap-card,
+.api-card {
+  min-width: 0;
+}
+
+.formula-code {
+  overflow-wrap: anywhere;
+  word-break: normal;
+  white-space: normal;
+}
+
+.strategy-lib-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  gap: 20px;
+}
+
+/* Strategy Library Top Header, Telemetry & Filters */
+.strategy-top-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.strat-live-telemetry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.strat-tel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.strategy-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(15, 21, 35, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  flex-wrap: wrap;
+}
+
+.strat-cat-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.strat-tf-btn {
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.strat-tf-btn:hover {
+  border-color: rgba(245, 194, 66, 0.55);
+  color: var(--gold-bright);
+}
+
+.strat-tf-btn.active {
+  background: rgba(245, 194, 66, 0.18);
+  color: var(--gold-bright);
+  border-color: rgba(245, 194, 66, 0.65);
+  font-weight: 700;
+}
+
+.strat-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.strat-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Blueprint Top Architecture Strip & Strategy Playbook Matrix */
+.blueprint-top-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.bp-top-left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.bp-top-sub {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+
+.bp-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tf-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(245, 194, 66, 0.14);
+  color: var(--gold-bright);
+  border: 1px solid rgba(245, 194, 66, 0.4);
+}
+
+.bp-strategy-matrix {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.bp-strat-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(17, 23, 38, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.bp-strat-title {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.bp-strat-desc {
+  font-size: 11px;
+  color: var(--text-dim);
+  line-height: 1.4;
+}
+
+/* Overhauled Risk SL/TP Calculator Controls & 6-Tile Output Grid */
+.calc-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  flex-wrap: wrap;
+}
+
+.calc-dir-group {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  gap: 4px;
+}
+
+.calc-dir-pill {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.calc-dir-buy.active {
+  background: rgba(16, 185, 129, 0.18);
+  color: #10b981;
+  border-color: rgba(16, 185, 129, 0.5);
+}
+
+.calc-dir-sell.active {
+  background: rgba(239, 68, 68, 0.18);
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.5);
+}
+
+.calc-sync-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.calc-validation-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.calc-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.calc-risk-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.risk-preset-pill {
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  font-family: 'JetBrains Mono', monospace;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.risk-preset-pill:hover {
+  color: var(--gold-bright);
+  border-color: rgba(245, 194, 66, 0.45);
+}
+
+.risk-preset-pill.active {
+  background: rgba(245, 194, 66, 0.18);
+  color: var(--gold-bright);
+  border-color: rgba(245, 194, 66, 0.65);
+}
+
+.calc-action-row {
+  margin-top: 6px;
+}
+
+.calc-status-buy {
+  background: rgba(16, 185, 129, 0.14);
+  color: #10b981;
+  border-color: rgba(16, 185, 129, 0.4);
+}
+
+.calc-status-sell {
+  background: rgba(239, 68, 68, 0.14);
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.calc-out-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 22px;
+}
+
+.json-code-block {
+  max-width: 100%;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@media (max-width: 1100px) {
+  .bp-strategy-matrix {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .calc-out-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 767px) {
+  .calc-grid,
+  .blueprint-grid,
+  .strategy-lib-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .strategy-filter-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+@media (max-width: 520px) {
+  .bp-strategy-matrix,
+  .calc-out-grid {
+    grid-template-columns: 1fr;
+  }
+}
