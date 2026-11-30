@@ -214,106 +214,108 @@
       </section>
 
       <!-- 3. SECONDARY SECTION: TRADINGVIEW XAU/USD CHART PANEL -->
-      <div class="glass-card tradingview-chart-card" id="tradingview-chart-section">
-        <div class="card-header tv-card-header">
-          <div class="chart-title">
-            <i data-lucide="candlestick-chart" class="text-gold"></i>
-            <span>XAU/USD Reference Chart</span>
-            <span class="chart-sub">Read-Only Visual Pane • TradingView • OANDA:XAUUSD</span>
-          </div>
-          <div class="tv-header-actions">
-            <div class="tv-tf-pills" id="tv-fullscreen-tf-pills" aria-label="Chart Timeframe">
-              <button type="button" class="btn-tf-sm" data-tf="M1">M1</button>
-              <button type="button" class="btn-tf-sm active" data-tf="M5">M5</button>
-              <button type="button" class="btn-tf-sm" data-tf="M15">M15</button>
-              <button type="button" class="btn-tf-sm" data-tf="M30">M30</button>
-              <button type="button" class="btn-tf-sm" data-tf="H1">H1</button>
-              <button type="button" class="btn-tf-sm" data-tf="H4">H4</button>
+      <section class="tv-panel-container" id="tradingview-chart-section">
+        <div class="tv-chart-shell" id="tv-chart-shell">
+          <div class="card-header tv-card-header">
+            <div class="chart-title">
+              <i data-lucide="candlestick-chart" class="text-gold"></i>
+              <span>XAU/USD Reference Chart</span>
+              <span class="chart-sub">Read-Only Visual Pane • TradingView • OANDA:XAUUSD</span>
             </div>
-            <div class="tv-live-badge">
-              <span class="pulse-dot"></span>
-              <span>VISUAL ONLY</span>
-              <span class="badge-tag" id="tv-active-tf" style="margin-left:6px;font-size:10px;padding:2px 7px;">M5</span>
+            <div class="tv-header-actions">
+              <div class="tv-tf-pills" id="tv-fullscreen-tf-pills" aria-label="Chart Timeframe">
+                <button type="button" class="btn-tf-sm" data-tf="M1">M1</button>
+                <button type="button" class="btn-tf-sm active" data-tf="M5">M5</button>
+                <button type="button" class="btn-tf-sm" data-tf="M15">M15</button>
+                <button type="button" class="btn-tf-sm" data-tf="M30">M30</button>
+                <button type="button" class="btn-tf-sm" data-tf="H1">H1</button>
+                <button type="button" class="btn-tf-sm" data-tf="H4">H4</button>
+              </div>
+              <div class="tv-live-badge">
+                <span class="pulse-dot"></span>
+                <span>VISUAL ONLY</span>
+                <span class="badge-tag" id="tv-active-tf" style="margin-left:6px;font-size:10px;padding:2px 7px;">M5</span>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm tv-enlarge-btn" id="btn-tv-enlarge" aria-expanded="false" title="Enlarge Chart to Full Size (Esc to exit)">
+                <i data-lucide="maximize-2"></i>
+                <span id="btn-tv-enlarge-label">Enlarge</span>
+              </button>
             </div>
-            <button type="button" class="btn btn-outline btn-sm tv-enlarge-btn" id="btn-tv-enlarge" aria-expanded="false" title="Enlarge Chart to Full Size (Esc to exit)">
-              <i data-lucide="maximize-2"></i>
-              <span id="btn-tv-enlarge-label">Enlarge</span>
-            </button>
           </div>
-        </div>
-        <div class="tradingview-widget-wrapper" id="tradingview-widget-container">
-          <div id="tradingview_chart_embed" class="tv-embed-box"></div>
-          <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
-          <script type="text/javascript">
-            // TradingView is strictly a read-only visual chart pane; signal engine reads /api/spot OHLCV.
-            window._tvIntervalMap = { M1: '1', M5: '5', M15: '15', M30: '30', H1: '60', H4: '240', D1: 'D' };
-            window._currentTVInterval = null;
+          <div class="tv-chart-viewport" id="tradingview-widget-container">
+            <div id="tradingview_chart_embed" class="tv-embed-box"></div>
+            <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
+            <script type="text/javascript">
+              // TradingView is strictly a read-only visual chart pane; signal engine reads /api/spot OHLCV.
+              window._tvIntervalMap = { M1: '1', M5: '5', M15: '15', M30: '30', H1: '60', H4: '240', D1: 'D' };
+              window._currentTVInterval = null;
 
-            function createTVWidget(interval) {
-              var container = document.getElementById('tradingview_chart_embed');
-              if (!container) return;
-              if (typeof TradingView === 'undefined') {
-                container.innerHTML = '<div class="tv-fallback-notice"><p>TradingView chart script could not be loaded (network or blocker). Use Lightweight Charts SMC Overlay below or open <a href="https://www.tradingview.com/chart/?symbol=OANDA%3AXAUUSD" target="_blank" rel="noopener noreferrer">OANDA:XAUUSD on TradingView</a>.</p></div>';
-                return;
+              function createTVWidget(interval) {
+                var container = document.getElementById('tradingview_chart_embed');
+                if (!container) return;
+                if (typeof TradingView === 'undefined') {
+                  container.innerHTML = '<div class="tv-fallback-notice"><p>TradingView chart script could not be loaded (network or blocker). Use Lightweight Charts SMC Overlay below or open <a href="https://www.tradingview.com/chart/?symbol=OANDA%3AXAUUSD" target="_blank" rel="noopener noreferrer">OANDA:XAUUSD on TradingView</a>.</p></div>';
+                  return;
+                }
+                container.innerHTML = '';
+                try {
+                  window._currentTVInterval = interval || '5';
+                  window._tvWidgetRef = new TradingView.widget({
+                    autosize: true,
+                    symbol: 'OANDA:XAUUSD',
+                    interval: window._currentTVInterval,
+                    timezone: 'Etc/UTC',
+                    theme: 'dark',
+                    style: '1',
+                    locale: 'en',
+                    toolbar_bg: '#090d16',
+                    enable_publishing: false,
+                    allow_symbol_change: false,
+                    studies: ['MASimple@tv-basicstudies', 'BollingerBands@tv-basicstudies', 'RSI@tv-basicstudies'],
+                    container_id: 'tradingview_chart_embed',
+                    hide_side_toolbar: false,
+                    withdateranges: true,
+                    details: true,
+                    backgroundColor: 'rgba(9, 13, 22, 1)',
+                    gridColor: 'rgba(255, 255, 255, 0.04)'
+                  });
+                } catch (e) {
+                  console.warn('[TV Widget]', e);
+                }
               }
-              container.innerHTML = '';
-              try {
-                window._currentTVInterval = interval || '5';
-                window._tvWidgetRef = new TradingView.widget({
-                  autosize: true,
-                  symbol: 'OANDA:XAUUSD',
-                  interval: window._currentTVInterval,
-                  timezone: 'Etc/UTC',
-                  theme: 'dark',
-                  style: '1',
-                  locale: 'en',
-                  toolbar_bg: '#090d16',
-                  enable_publishing: false,
-                  allow_symbol_change: false,
-                  studies: ['MASimple@tv-basicstudies', 'BollingerBands@tv-basicstudies', 'RSI@tv-basicstudies'],
-                  container_id: 'tradingview_chart_embed',
-                  hide_side_toolbar: false,
-                  withdateranges: true,
-                  details: true,
-                  backgroundColor: 'rgba(9, 13, 22, 1)',
-                  gridColor: 'rgba(255, 255, 255, 0.04)'
+
+              window.updateTVInterval = function (tf, force) {
+                var norm = String(tf || 'M5').trim().toUpperCase();
+                var resolvedTf = window._tvIntervalMap[norm] ? norm : 'M5';
+                var iv = window._tvIntervalMap[resolvedTf] || '5';
+                var badge = document.getElementById('tv-active-tf');
+                if (badge) badge.textContent = resolvedTf;
+                if (!force && window._currentTVInterval === iv && document.querySelector('#tradingview_chart_embed iframe')) {
+                  return;
+                }
+                createTVWidget(iv);
+              };
+
+              function getInitialTVTf() {
+                try {
+                  var hash = window.location.hash || '';
+                  var qIdx = hash.indexOf('?');
+                  var q = qIdx >= 0 ? hash.slice(qIdx + 1) : window.location.search.slice(1);
+                  var tf = (new URLSearchParams(q).get('tf') || '').trim().toUpperCase();
+                  if (tf && window._tvIntervalMap[tf]) return tf;
+                } catch (_) {}
+                return 'M5';
+              }
+
+              if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', function () {
+                  window.updateTVInterval(getInitialTVTf(), true);
                 });
-              } catch (e) {
-                console.warn('[TV Widget]', e);
-              }
-            }
-
-            window.updateTVInterval = function (tf, force) {
-              var norm = String(tf || 'M5').trim().toUpperCase();
-              var resolvedTf = window._tvIntervalMap[norm] ? norm : 'M5';
-              var iv = window._tvIntervalMap[resolvedTf] || '5';
-              var badge = document.getElementById('tv-active-tf');
-              if (badge) badge.textContent = resolvedTf;
-              if (!force && window._currentTVInterval === iv && document.querySelector('#tradingview_chart_embed iframe')) {
-                return;
-              }
-              createTVWidget(iv);
-            };
-
-            function getInitialTVTf() {
-              try {
-                var hash = window.location.hash || '';
-                var qIdx = hash.indexOf('?');
-                var q = qIdx >= 0 ? hash.slice(qIdx + 1) : window.location.search.slice(1);
-                var tf = (new URLSearchParams(q).get('tf') || '').trim().toUpperCase();
-                if (tf && window._tvIntervalMap[tf]) return tf;
-              } catch (_) {}
-              return 'M5';
-            }
-
-            if (document.readyState === 'loading') {
-              document.addEventListener('DOMContentLoaded', function () {
+              } else {
                 window.updateTVInterval(getInitialTVTf(), true);
-              });
-            } else {
-              window.updateTVInterval(getInitialTVTf(), true);
-            }
-          </script>
+              }
+            </script>
+          </div>
         </div>
 
         <!-- MARKED LEVELS & DRAWINGS BAR (Auto-synced via IP with Supabase - Last 48 Hours) -->
@@ -370,7 +372,7 @@
             </div>
           </div>
         </div>
-      </div>
+      </section>
 
       <!-- 4. TERTIARY SECTION (BELOW CHART): HISTORICAL / PAST SIGNALS LOG -->
       <div class="section-divider history-section-divider" id="historical-signals-divider">

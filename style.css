@@ -1691,14 +1691,6 @@ input[type="range"] {
   .calc-out-grid {
     grid-template-columns: 1fr;
   }
-
-  .tradingview-chart-card:not(.tv-fullscreen) .tradingview-widget-wrapper {
-    height: 380px !important;
-  }
-
-  .tradingview-chart-card:not(.tv-fullscreen) .tradingview-widget-wrapper #tradingview_chart_embed {
-    height: 380px !important;
-  }
 }
 
 /* ==========================================================================
@@ -4755,10 +4747,60 @@ select,
   justify-content: center;
 }
 
-/* TradingView Enlarge to Full Size & Fullscreen Mode */
+/* TradingView Enlarge to Full Size & Fullscreen Mode (Exact Shell Spec) */
+.tv-panel-container {
+  margin-bottom: 24px;
+  border: 1px solid var(--border-gold);
+  border-radius: 14px;
+  background: #0b0f17;
+  box-shadow: var(--box-shadow);
+  padding: 16px;
+}
+
+.tv-chart-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: clamp(480px, 64vh, 740px);
+  background: #0b0f17;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  transition: border-radius 150ms ease;
+  overflow: hidden;
+}
+
+.tv-chart-viewport {
+  flex: 1 1 auto;
+  min-height: 0; /* Critical for flex child iframe sizing */
+  width: 100%;
+  height: 100%;
+}
+
+.tv-chart-shell--expanded {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;  /* Fallback */
+  height: 100dvh; /* Prevents mobile address-bar clipping */
+  z-index: 9999;
+  border-radius: 0;
+  border: none;
+  background: #0b0f17;
+}
+
 .tv-card-header {
   flex-wrap: wrap;
   gap: 10px;
+  padding: 12px 16px;
+  margin-bottom: 0;
+  flex-shrink: 0;
+  background: rgba(15, 23, 42, 0.65);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.tv-chart-shell--expanded .tv-card-header {
+  padding: 10px 16px;
 }
 
 .tv-header-actions {
@@ -4803,7 +4845,6 @@ select,
 .tv-embed-box {
   width: 100%;
   height: 100%;
-  min-height: 360px;
 }
 
 .tv-fallback-notice {
@@ -4828,40 +4869,155 @@ body.tv-enlarged-lock {
   overflow: hidden !important;
 }
 
-.tradingview-chart-card.tv-fullscreen {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  max-width: none;
-  margin: 0;
-  padding: 12px 16px;
-  border-radius: 0;
-  z-index: 2500;
-  background: #090d16;
+body.tv-enlarged-lock #tab-terminal.tab-content.active {
+  animation: none !important;
+  transform: none !important;
+}
+
+.tv-panel-container .marked-levels-panel {
+  margin-top: 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(245, 194, 66, 0.18);
+}
+
+/* SignalItem Card Confluences, Entry Zone, Invalidation & Footer Tags */
+.sig-symbol-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  letter-spacing: 0.3px;
+}
+
+.sig-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sig-confluences-box {
   display: flex;
   flex-direction: column;
-}
-
-.tradingview-chart-card.tv-fullscreen .card-header {
-  margin-bottom: 10px;
-  padding-bottom: 10px;
-  flex-shrink: 0;
-}
-
-.tradingview-chart-card.tv-fullscreen .tradingview-widget-wrapper {
-  flex: 1 1 auto;
-  height: calc(100vh - 84px) !important;
-  min-height: 0;
+  gap: 6px;
+  background: rgba(9, 13, 22, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   border-radius: 8px;
+  padding: 8px 10px;
+  margin: 6px 0;
 }
 
-.tradingview-chart-card.tv-fullscreen .tradingview-widget-wrapper #tradingview_chart_embed {
-  height: 100% !important;
+.sig-conf-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.35;
 }
 
-.tradingview-chart-card.tv-fullscreen .marked-levels-panel {
-  display: none;
+.sig-conf-pillar {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  min-width: 56px;
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 3px;
+  text-align: center;
+}
+
+.pillar-smc {
+  background: rgba(139, 92, 246, 0.16);
+  color: #c4b5fd;
+  border: 1px solid rgba(139, 92, 246, 0.3);
+}
+
+.pillar-pa {
+  background: rgba(245, 194, 66, 0.14);
+  color: var(--gold-bright);
+  border: 1px solid rgba(245, 194, 66, 0.3);
+}
+
+.pillar-ema {
+  background: rgba(6, 182, 212, 0.14);
+  color: var(--cyan);
+  border: 1px solid rgba(6, 182, 212, 0.3);
+}
+
+.sig-conf-text {
+  color: var(--text-secondary);
+  min-width: 0;
+  word-break: break-word;
+}
+
+.sig-conf-text strong {
+  color: var(--text-main);
+}
+
+.sig-bias-pill {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  padding: 0 5px;
+  border-radius: 3px;
+  margin-right: 4px;
+}
+
+.bias-bullish {
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--emerald);
+}
+
+.bias-bearish {
+  background: rgba(239, 68, 68, 0.15);
+  color: var(--ruby);
+}
+
+.bias-neutral {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-secondary);
+}
+
+.sig-zone-sub {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-dim);
+  margin-top: 1px;
+}
+
+.sig-meta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--text-dim);
+  padding: 4px 2px;
+}
+
+.sig-invalidation-note {
+  color: #fca5a5;
+  font-size: 10px;
+}
+
+.sig-tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.sig-tag-pill {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
 }
 
 /* Historical / Past Signals Log Separation & TF Pill */
@@ -4928,7 +5084,7 @@ body.tv-enlarged-lock {
     display: none;
   }
 
-  .tradingview-chart-card.tv-fullscreen .tv-tf-pills {
+  .tv-chart-shell--expanded .tv-tf-pills {
     display: inline-flex;
   }
 }

@@ -5,7 +5,7 @@
  */
 
 import { fetchMultiTfOhlcv, getOhlcvForTimeframe, normalizeTimeframe } from './lib/market-data.mjs';
-import { scanMultiTimeframe, analyzeTimeframe } from './lib/smc-engine.mjs';
+import { scanMultiTimeframe, analyzeTimeframe, toSignalItem } from './lib/smc-engine.mjs';
 import { syncSmcLifecycle } from './lib/smc-persistence.mjs';
 import { getSupabaseConfig, querySignals } from './lib/supabase.mjs';
 
@@ -20,29 +20,29 @@ const STALE_MS = 35 * 1000;
 
 function formatSignalForClient(row) {
   const ind = row.indicators_json || row.indicators || {};
+  const item = toSignalItem(row);
   return {
-    id: row.id,
+    ...item,
+    // Compatibility fields retained for SQL schema & legacy inspector helpers
     source: row.source || 'SMC_ENGINE',
-    status: row.status,
-    pair: row.pair || 'XAU/USD',
-    direction: row.direction,
-    timeframe: row.timeframe,
+    legacy_status: row.status,
+    legacy_direction: row.direction,
+    pair: item.symbol,
     strategy: row.strategy,
-    entry_price: Number(row.entry_price),
-    stop_loss: Number(row.stop_loss),
-    tp1: Number(row.tp1),
-    tp2: row.tp2 != null ? Number(row.tp2) : null,
-    tp3: row.tp3 != null ? Number(row.tp3) : null,
+    entry_price: item.entry,
+    stop_loss: item.stopLoss,
+    tp1: item.takeProfits[0]?.price ?? Number(row.tp1),
+    tp2: item.takeProfits[1]?.price ?? (row.tp2 != null ? Number(row.tp2) : null),
+    tp3: item.takeProfits[2]?.price ?? (row.tp3 != null ? Number(row.tp3) : null),
     rr_ratio: row.rr_ratio != null ? Number(row.rr_ratio) : 2.0,
-    confidence: row.confidence != null ? Number(row.confidence) : 75,
     confidence_inst: row.confidence_inst != null ? Number(row.confidence_inst) : null,
     confidence_macro: row.confidence_macro != null ? Number(row.confidence_macro) : null,
     confidence_tech: row.confidence_tech != null ? Number(row.confidence_tech) : null,
     distance_pips: row.distance_pips != null ? Number(row.distance_pips) : 0,
     indicators: ind,
     reason: row.reason,
-    opened_at: row.opened_at,
-    updated_at: row.updated_at,
+    opened_at: item.createdAt,
+    updated_at: row.updated_at || item.createdAt,
   };
 }
 
@@ -154,6 +154,7 @@ export default async (req) => {
           rsi14: activeSummary.rsi14 || null,
           price_action: activeSummary.price_action || null,
         },
+        items: [...liveFormatted, ...futureFormatted].map((s) => toSignalItem(s)),
         live_signals: liveFormatted,
         future_setups: futureFormatted,
       },

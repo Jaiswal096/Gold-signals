@@ -509,106 +509,321 @@ document.addEventListener('DOMContentLoaded', () => {
   /* ========================================================================
      7. LIVE SIGNALS FEED STATE MACHINE (LOADING / LIVE / STALE / ERROR + DEMO)
      ======================================================================== */
+  /**
+   * Normalizes any raw signal payload into the canonical SignalItem shape.
+   */
+  function normalizeSignalItem(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+
+    const dirUpper = String(raw.direction || '').toUpperCase();
+    const direction = dirUpper === 'SHORT' || dirUpper === 'SELL' ? 'SELL' : 'BUY';
+
+    const statusMap = {
+      LIVE: 'ACTIVE',
+      ACTIVE: 'ACTIVE',
+      FUTURE_SETUP: 'PENDING',
+      PENDING: 'PENDING',
+      HIT_TP1: 'TP1_HIT',
+      TP1_HIT: 'TP1_HIT',
+      HIT_TP2: 'TP2_HIT',
+      TP2_HIT: 'TP2_HIT',
+      HIT_TP3: 'TP3_HIT',
+      TP3_HIT: 'TP3_HIT',
+      HIT_SL: 'SL_HIT',
+      SL_HIT: 'SL_HIT',
+      EXPIRED: 'EXPIRED',
+      CLOSED: 'EXPIRED',
+    };
+    const status = statusMap[String(raw.status || '').toUpperCase()] || 'PENDING';
+
+    const entry = Number(raw.entry ?? raw.entry_price ?? 0);
+    const stopLoss = Number(raw.stopLoss ?? raw.stop_loss ?? 0);
+    const riskDist = Math.abs(entry - stopLoss);
+    const ind = raw.indicators_json || raw.indicators || {};
+
+    const calcRr = (price, fallback) =>
+      riskDist > 0 && price != null ? Number((Math.abs(price - entry) / riskDist).toFixed(1)) : fallback;
+
+    let takeProfits;
+    if (Array.isArray(raw.takeProfits) && raw.takeProfits.length > 0) {
+      takeProfits = raw.takeProfits.map((tp, idx) => ({
+        level: tp.level || idx + 1,
+        price: Number(tp.price),
+        rr: Number(tp.rr ?? calcRr(tp.price, idx === 0 ? 2.0 : idx === 1 ? 3.5 : 6.0)),
+        ...(tp.partialClosePct != null ? { partialClosePct: Number(tp.partialClosePct) } : {}),
+      }));
+    } else {
+      const tp1 = raw.tp1 != null ? Number(raw.tp1) : null;
+      const tp2 = raw.tp2 != null ? Number(raw.tp2) : null;
+      const tp3 = raw.tp3 != null ? Number(raw.tp3) : null;
+      takeProfits = [
+        tp1 != null ? { level: 1, price: tp1, rr: calcRr(tp1, 2.0), partialClosePct: 50 } : null,
+        tp2 != null ? { level: 2, price: tp2, rr: calcRr(tp2, 3.5), partialClosePct: 30 } : null,
+        tp3 != null ? { level: 3, price: tp3, rr: calcRr(tp3, 6.0), partialClosePct: 20 } : null,
+      ].filter(Boolean);
+    }
+
+    const rrNumeric = Number(raw.rr_ratio ?? takeProfits[0]?.rr ?? 2.0);
+    const riskReward = raw.riskReward || `1:${rrNumeric.toFixed(1)}`;
+
+    let entryZone;
+    const rawZone = raw.entryZone || ind.entry_zone;
+    if (Array.isArray(rawZone) && rawZone.length === 2) {
+      entryZone = [Number(rawZone[0]), Number(rawZone[1])];
+    } else if (Array.isArray(ind.ob) && ind.ob.length === 2) {
+      entryZone = [Number(ind.ob[0]), Number(ind.ob[1])];
+    } else if (Array.isArray(ind.fvg) && ind.fvg.length === 2) {
+      entryZone = [Number(ind.fvg[0]), Number(ind.fvg[1])];
+    }
+
+    const defaultBias = direction === 'BUY' ? 'BULLISH' : 'BEARISH';
+    const rawConf = raw.confluences || ind.confluences || {};
+    const confluences = {
+      smc: {
+        structure: rawConf.smc?.structure || (ind.choch ? `${direction === 'BUY' ? 'Bullish' : 'Bearish'} CHoCH/BOS @ $${ind.choch.level}` : `${direction === 'BUY' ? 'Bullish' : 'Bearish'} SMC Structure`),
+        zone: rawConf.smc?.zone || (entryZone ? `${raw.timeframe || state.timeframe} Zone $${entryZone[0].toFixed(2)}–$${entryZone[1].toFixed(2)}` : `${raw.timeframe || state.timeframe} Entry @ $${entry.toFixed(2)}`),
+        ...(rawConf.smc?.liquidity ? { liquidity: rawConf.smc.liquidity } : (ind.swing_low || ind.swing_high ? { liquidity: `Swing Pool @ $${direction === 'BUY' ? (ind.swing_low ?? ind.swing_high) : (ind.swing_high ?? ind.swing_low)}` } : {})),
+        bias: rawConf.smc?.bias || (ind.ema_trend === 'BULLISH' || ind.ema_trend === 'BEARISH' ? ind.ema_trend : defaultBias),
+      },
+      priceAction: {
+        pattern: rawConf.priceAction?.pattern || (ind.price_action && ind.price_action !== 'NONE' ? ind.price_action : (raw.reason || 'Zone reaction confirmation')),
+        ...(rawConf.priceAction?.keyLevel ? { keyLevel: rawConf.priceAction.keyLevel } : { keyLevel: `$${entry.toFixed(2)}` }),
+      },
+      ema: {
+        alignment: rawConf.ema?.alignment || ind.ema_cross || (ind.ema_trend === 'BULLISH' ? 'BULLISH_TREND' : ind.ema_trend === 'BEARISH' ? 'BEARISH_TREND' : 'FLAT'),
+        ...(rawConf.ema?.ema9 != null || ind.ema9 != null ? { ema9: Number(rawConf.ema?.ema9 ?? ind.ema9) } : {}),
+        ...(rawConf.ema?.ema15 != null || ind.ema15 != null ? { ema15: Number(rawConf.ema?.ema15 ?? ind.ema15) } : {}),
+        note: rawConf.ema?.note || (ind.ema9 != null && ind.ema15 != null ? `EMA 9 ($${ind.ema9}) ${ind.ema9 >= ind.ema15 ? '>' : '<'} EMA 15 ($${ind.ema15})` : 'EMA 9/15 momentum filter'),
+      },
+    };
+
+    const tags = Array.isArray(raw.tags) && raw.tags.length > 0
+      ? raw.tags
+      : Array.isArray(ind.tags) && ind.tags.length > 0
+        ? ind.tags
+        : [raw.strategy || 'SMC', entryZone ? 'OB/FVG' : 'Liq', confluences.ema.alignment.includes('BULLISH') ? 'EMA 9>15' : 'EMA 9<15'];
+
+    const expiresAt = raw.expiresAt || ind.expires_at;
+    const invalidationNote = raw.invalidationNote || ind.invalidation_note ||
+      `${raw.timeframe || state.timeframe} close ${direction === 'BUY' ? 'below' : 'above'} $${stopLoss.toFixed(2)} invalidates setup`;
+
+    return {
+      id: String(raw.id),
+      symbol: raw.symbol || raw.pair || 'XAU/USD',
+      direction,
+      timeframe: raw.timeframe || state.timeframe,
+      status,
+      entry,
+      ...(entryZone ? { entryZone } : {}),
+      stopLoss,
+      takeProfits,
+      riskReward,
+      confidence: Number(raw.confidence ?? 75),
+      createdAt: raw.createdAt || raw.opened_at || new Date().toISOString(),
+      ...(expiresAt ? { expiresAt } : {}),
+      invalidationNote,
+      confluences,
+      tags,
+      // Aux display helpers preserved from server response
+      isDemo: Boolean(raw.isDemo),
+      strategy: raw.strategy || 'SMC_ENGINE',
+      reason: raw.reason || '',
+      distance_pips: raw.distance_pips != null ? Number(raw.distance_pips) : (state.goldPrice ? Number((Math.abs(entry - state.goldPrice) * 10).toFixed(1)) : 0),
+      indicators: ind,
+      confidence_inst: raw.confidence_inst != null ? Number(raw.confidence_inst) : Number(raw.confidence ?? 75),
+      confidence_macro: raw.confidence_macro != null ? Number(raw.confidence_macro) : Number(raw.confidence ?? 75),
+      confidence_tech: raw.confidence_tech != null ? Number(raw.confidence_tech) : Number(raw.confidence ?? 75),
+    };
+  }
+
   function buildDemoPreviewSignals(tf) {
     const baseSpot = Number(state.goldPrice || 2650.0);
-    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const expSoon = new Date(nowMs + 4 * 3600 * 1000).toISOString();
+
     return [
-      {
+      normalizeSignalItem({
         id: `DEMO-${tf}-BUY-1`,
-        source: 'DEMO_MODE',
         isDemo: true,
-        status: 'LIVE',
-        pair: 'XAU/USD',
-        direction: 'LONG',
+        symbol: 'XAU/USD',
+        direction: 'BUY',
         timeframe: tf,
+        status: 'ACTIVE',
         strategy: 'EMA_9_15_SMC',
-        entry_price: Number(baseSpot.toFixed(2)),
-        stop_loss: Number((baseSpot - 6.5).toFixed(2)),
-        tp1: Number((baseSpot + 13.0).toFixed(2)),
-        tp2: Number((baseSpot + 22.75).toFixed(2)),
-        tp3: Number((baseSpot + 39.0).toFixed(2)),
-        rr_ratio: 2.0,
+        entry: Number(baseSpot.toFixed(2)),
+        entryZone: [Number((baseSpot - 3.2).toFixed(2)), Number((baseSpot + 0.4).toFixed(2))],
+        stopLoss: Number((baseSpot - 6.5).toFixed(2)),
+        takeProfits: [
+          { level: 1, price: Number((baseSpot + 13.0).toFixed(2)), rr: 2.0, partialClosePct: 50 },
+          { level: 2, price: Number((baseSpot + 22.75).toFixed(2)), rr: 3.5, partialClosePct: 30 },
+          { level: 3, price: Number((baseSpot + 39.0).toFixed(2)), rr: 6.0, partialClosePct: 20 },
+        ],
+        riskReward: '1:2.0',
         confidence: 88,
         confidence_inst: 90,
         confidence_macro: 84,
         confidence_tech: 89,
-        distance_pips: 0,
-        indicators: { ema9: Number((baseSpot - 1.2).toFixed(2)), ema15: Number((baseSpot - 2.6).toFixed(2)), rsi14: 58.4, atr14: 4.3, ob: [Number((baseSpot - 4.0).toFixed(2)), Number((baseSpot - 1.5).toFixed(2))] },
-        reason: `[DEMO SAMPLE] ${tf} Bullish Demand OB tap + EMA 9 > EMA 15 ribbon alignment + Price Action rejection.`,
-        opened_at: nowIso,
-      },
-      {
+        createdAt: nowIso,
+        expiresAt: expSoon,
+        invalidationNote: `${tf} candle close below $${(baseSpot - 6.5).toFixed(2)} invalidates setup`,
+        confluences: {
+          smc: {
+            structure: `Bullish CHoCH @ $${(baseSpot - 2.1).toFixed(2)}`,
+            zone: `${tf} Demand OB $${(baseSpot - 3.2).toFixed(2)}–$${(baseSpot + 0.4).toFixed(2)}`,
+            liquidity: `Sell-side Sweep @ $${(baseSpot - 4.5).toFixed(2)}`,
+            bias: 'BULLISH',
+          },
+          priceAction: {
+            pattern: 'Bullish Pin Bar rejection off Demand',
+            keyLevel: `$${baseSpot.toFixed(2)}`,
+          },
+          ema: {
+            alignment: 'BULLISH_CROSS',
+            ema9: Number((baseSpot - 1.2).toFixed(2)),
+            ema15: Number((baseSpot - 2.6).toFixed(2)),
+            note: `EMA 9 ($${(baseSpot - 1.2).toFixed(2)}) > EMA 15 ($${(baseSpot - 2.6).toFixed(2)})`,
+          },
+        },
+        tags: ['CHoCH', 'OB', 'EMA 9>15', 'Pin Bar'],
+        indicators: { ema9: Number((baseSpot - 1.2).toFixed(2)), ema15: Number((baseSpot - 2.6).toFixed(2)), rsi14: 58.4, atr14: 4.3, ob: [Number((baseSpot - 3.2).toFixed(2)), Number((baseSpot + 0.4).toFixed(2))] },
+      }),
+      normalizeSignalItem({
         id: `DEMO-${tf}-SELL-2`,
-        source: 'DEMO_MODE',
         isDemo: true,
-        status: 'LIVE',
-        pair: 'XAU/USD',
-        direction: 'SHORT',
+        symbol: 'XAU/USD',
+        direction: 'SELL',
         timeframe: tf,
+        status: 'ACTIVE',
         strategy: 'PA_BEARISH_PIN_BAR',
-        entry_price: Number((baseSpot + 2.4).toFixed(2)),
-        stop_loss: Number((baseSpot + 9.4).toFixed(2)),
-        tp1: Number((baseSpot - 11.6).toFixed(2)),
-        tp2: Number((baseSpot - 22.1).toFixed(2)),
-        tp3: Number((baseSpot - 39.6).toFixed(2)),
-        rr_ratio: 2.0,
+        entry: Number((baseSpot + 2.4).toFixed(2)),
+        entryZone: [Number((baseSpot + 1.8).toFixed(2)), Number((baseSpot + 4.9).toFixed(2))],
+        stopLoss: Number((baseSpot + 9.4).toFixed(2)),
+        takeProfits: [
+          { level: 1, price: Number((baseSpot - 11.6).toFixed(2)), rr: 2.0, partialClosePct: 50 },
+          { level: 2, price: Number((baseSpot - 22.1).toFixed(2)), rr: 3.5, partialClosePct: 30 },
+          { level: 3, price: Number((baseSpot - 39.6).toFixed(2)), rr: 6.0, partialClosePct: 20 },
+        ],
+        riskReward: '1:2.0',
         confidence: 82,
         confidence_inst: 84,
         confidence_macro: 78,
         confidence_tech: 83,
         distance_pips: 24.0,
+        createdAt: nowIso,
+        expiresAt: expSoon,
+        invalidationNote: `${tf} candle close above $${(baseSpot + 9.4).toFixed(2)} invalidates setup`,
+        confluences: {
+          smc: {
+            structure: `Bearish BOS @ $${(baseSpot + 0.5).toFixed(2)}`,
+            zone: `${tf} Bearish FVG $${(baseSpot + 1.8).toFixed(2)}–$${(baseSpot + 4.9).toFixed(2)}`,
+            liquidity: `Buy-side Sweep @ $${(baseSpot + 6.2).toFixed(2)}`,
+            bias: 'BEARISH',
+          },
+          priceAction: {
+            pattern: 'Bearish Rejection Wick off Supply FVG',
+            keyLevel: `$${(baseSpot + 2.4).toFixed(2)}`,
+          },
+          ema: {
+            alignment: 'BEARISH_CROSS',
+            ema9: Number((baseSpot + 0.8).toFixed(2)),
+            ema15: Number((baseSpot + 2.1).toFixed(2)),
+            note: `EMA 9 ($${(baseSpot + 0.8).toFixed(2)}) < EMA 15 ($${(baseSpot + 2.1).toFixed(2)})`,
+          },
+        },
+        tags: ['BOS', 'FVG', 'Liq Sweep', 'EMA 9<15'],
         indicators: { ema9: Number((baseSpot + 0.8).toFixed(2)), ema15: Number((baseSpot + 2.1).toFixed(2)), rsi14: 64.2, atr14: 4.6, fvg: [Number((baseSpot + 1.8).toFixed(2)), Number((baseSpot + 4.9).toFixed(2))] },
-        reason: `[DEMO SAMPLE] ${tf} Supply FVG retest + Bearish Pin Bar liquidity sweep above swing high.`,
-        opened_at: nowIso,
-      },
-      {
+      }),
+      normalizeSignalItem({
         id: `DEMO-${tf}-BUY-3`,
-        source: 'DEMO_MODE',
         isDemo: true,
-        status: 'FUTURE_SETUP',
-        pair: 'XAU/USD',
-        direction: 'LONG',
+        symbol: 'XAU/USD',
+        direction: 'BUY',
         timeframe: tf,
+        status: 'PENDING',
         strategy: 'OB_Liquidity_Sweep',
-        entry_price: Number((baseSpot - 8.5).toFixed(2)),
-        stop_loss: Number((baseSpot - 15.0).toFixed(2)),
-        tp1: Number((baseSpot + 4.5).toFixed(2)),
-        tp2: Number((baseSpot + 14.25).toFixed(2)),
-        tp3: Number((baseSpot + 30.5).toFixed(2)),
-        rr_ratio: 2.0,
+        entry: Number((baseSpot - 8.5).toFixed(2)),
+        entryZone: [Number((baseSpot - 11.0).toFixed(2)), Number((baseSpot - 8.5).toFixed(2))],
+        stopLoss: Number((baseSpot - 15.0).toFixed(2)),
+        takeProfits: [
+          { level: 1, price: Number((baseSpot + 4.5).toFixed(2)), rr: 2.0, partialClosePct: 50 },
+          { level: 2, price: Number((baseSpot + 14.25).toFixed(2)), rr: 3.5, partialClosePct: 30 },
+          { level: 3, price: Number((baseSpot + 30.5).toFixed(2)), rr: 6.0, partialClosePct: 20 },
+        ],
+        riskReward: '1:2.0',
         confidence: 79,
         confidence_inst: 82,
         confidence_macro: 76,
         confidence_tech: 77,
         distance_pips: 85.0,
+        createdAt: nowIso,
+        expiresAt: expSoon,
+        confluences: {
+          smc: {
+            structure: 'Bullish Order Flow',
+            zone: `${tf} Demand OB $${(baseSpot - 11.0).toFixed(2)}–$${(baseSpot - 8.5).toFixed(2)}`,
+            liquidity: `Swing Low Pool @ $${(baseSpot - 12.2).toFixed(2)}`,
+            bias: 'BULLISH',
+          },
+          priceAction: {
+            pattern: `Awaiting ${tf} Bullish Rejection at OB`,
+            keyLevel: `$${(baseSpot - 8.5).toFixed(2)}`,
+          },
+          ema: {
+            alignment: 'BULLISH_TREND',
+            ema9: Number((baseSpot - 1.2).toFixed(2)),
+            ema15: Number((baseSpot - 2.6).toFixed(2)),
+            note: `EMA 9 ($${(baseSpot - 1.2).toFixed(2)}) > EMA 15 ($${(baseSpot - 2.6).toFixed(2)})`,
+          },
+        },
+        tags: ['SMC', 'OB', 'EMA 9>15'],
         indicators: { ema9: Number((baseSpot - 1.2).toFixed(2)), ema15: Number((baseSpot - 2.6).toFixed(2)), rsi14: 48.0, atr14: 4.3 },
-        reason: `[DEMO SAMPLE] Untested ${tf} Demand Order Block 85 pips below spot awaiting mitigation.`,
-        opened_at: nowIso,
-      },
-      {
+      }),
+      normalizeSignalItem({
         id: `DEMO-${tf}-SELL-4`,
-        source: 'DEMO_MODE',
         isDemo: true,
-        status: 'FUTURE_SETUP',
-        pair: 'XAU/USD',
-        direction: 'SHORT',
+        symbol: 'XAU/USD',
+        direction: 'SELL',
         timeframe: tf,
+        status: 'PENDING',
         strategy: 'FVG_Pullback_EMA',
-        entry_price: Number((baseSpot + 11.2).toFixed(2)),
-        stop_loss: Number((baseSpot + 18.2).toFixed(2)),
-        tp1: Number((baseSpot - 2.8).toFixed(2)),
-        tp2: Number((baseSpot - 13.3).toFixed(2)),
-        tp3: Number((baseSpot - 30.8).toFixed(2)),
-        rr_ratio: 2.0,
+        entry: Number((baseSpot + 11.2).toFixed(2)),
+        entryZone: [Number((baseSpot + 9.8).toFixed(2)), Number((baseSpot + 12.6).toFixed(2))],
+        stopLoss: Number((baseSpot + 18.2).toFixed(2)),
+        takeProfits: [
+          { level: 1, price: Number((baseSpot - 2.8).toFixed(2)), rr: 2.0, partialClosePct: 50 },
+          { level: 2, price: Number((baseSpot - 13.3).toFixed(2)), rr: 3.5, partialClosePct: 30 },
+          { level: 3, price: Number((baseSpot - 30.8).toFixed(2)), rr: 6.0, partialClosePct: 20 },
+        ],
+        riskReward: '1:2.0',
         confidence: 76,
         confidence_inst: 79,
         confidence_macro: 74,
         confidence_tech: 72,
         distance_pips: 112.0,
-        indicators: { ema9: Number((baseSpot - 1.2).toFixed(2)), ema15: Number((baseSpot - 2.6).toFixed(2)), rsi14: 61.5, atr14: 4.6 },
-        reason: `[DEMO SAMPLE] Unfilled ${tf} Bearish FVG imbalance 112 pips above current spot.`,
-        opened_at: nowIso,
-      },
+        createdAt: nowIso,
+        expiresAt: expSoon,
+        confluences: {
+          smc: {
+            structure: 'Bearish Imbalance Retest',
+            zone: `${tf} Bearish FVG $${(baseSpot + 9.8).toFixed(2)}–$${(baseSpot + 12.6).toFixed(2)}`,
+            liquidity: `Swing High Pool @ $${(baseSpot + 14.0).toFixed(2)}`,
+            bias: 'BEARISH',
+          },
+          priceAction: {
+            pattern: `Awaiting ${tf} Engulfing / Wick inside FVG`,
+            keyLevel: `$${(baseSpot + 11.2).toFixed(2)}`,
+          },
+          ema: {
+            alignment: 'BEARISH_TREND',
+            ema9: Number((baseSpot + 0.8).toFixed(2)),
+            ema15: Number((baseSpot + 2.1).toFixed(2)),
+            note: `EMA 9 ($${(baseSpot + 0.8).toFixed(2)}) < EMA 15 ($${(baseSpot + 2.1).toFixed(2)})`,
+          },
+        },
+        tags: ['SMC', 'FVG', 'EMA 9<15'],
+        indicators: { ema9: Number((baseSpot + 0.8).toFixed(2)), ema15: Number((baseSpot + 2.1).toFixed(2)), rsi14: 61.5, atr14: 4.6 },
+      }),
     ];
   }
 
@@ -787,8 +1002,8 @@ document.addEventListener('DOMContentLoaded', () => {
         try { signalsAbortCtrl.abort('demo_mode'); } catch (_) {}
       }
       const demoCards = buildDemoPreviewSignals(state.timeframe);
-      state.liveSignals = demoCards.filter((s) => s.status === 'LIVE');
-      state.futureSetups = demoCards.filter((s) => s.status === 'FUTURE_SETUP');
+      state.liveSignals = demoCards.filter((s) => s.status === 'ACTIVE');
+      state.futureSetups = demoCards.filter((s) => s.status === 'PENDING');
       state.allSignals = demoCards;
       state.signal = demoCards[0];
       updateFeedHealthUI();
@@ -840,8 +1055,8 @@ document.addEventListener('DOMContentLoaded', () => {
     state.consecutiveSignalErrors = 0;
     state.lastSignalsSyncAt = Date.now();
     state.lastSignalsError = null;
-    state.liveSignals = data.live_signals;
-    state.futureSetups = data.future_setups;
+    state.liveSignals = data.live_signals.map(normalizeSignalItem).filter(Boolean);
+    state.futureSetups = data.future_setups.map(normalizeSignalItem).filter(Boolean);
     state.allSignals = [...state.liveSignals, ...state.futureSetups];
     state.indicators = data.indicators || null;
     state.smcAnalysis = data.smc_analysis || null;
@@ -936,18 +1151,16 @@ document.addEventListener('DOMContentLoaded', () => {
       items = items.filter((sig) => String(sig.timeframe || '').toUpperCase() === state.timeframe);
     }
 
-    // Direction filter: All | BUY (LONG) | SELL (SHORT)
-    if (state.feedDirFilter === 'BUY') {
-      items = items.filter((sig) => sig.direction === 'LONG' || sig.direction === 'BUY');
-    } else if (state.feedDirFilter === 'SELL') {
-      items = items.filter((sig) => sig.direction === 'SHORT' || sig.direction === 'SELL');
+    // Direction filter: All | BUY | SELL
+    if (state.feedDirFilter === 'BUY' || state.feedDirFilter === 'SELL') {
+      items = items.filter((sig) => sig.direction === state.feedDirFilter);
     }
 
-    // Status toggle: Active Only filters strictly to triggered LIVE setups
+    // Status toggle: Active Only filters strictly to triggered ACTIVE signals
     if (state.feedActiveOnly) {
-      items = items.filter((sig) => sig.status === 'LIVE');
+      items = items.filter((sig) => sig.status === 'ACTIVE');
     } else {
-      items = items.filter((sig) => sig.status === 'LIVE' || sig.status === 'FUTURE_SETUP');
+      items = items.filter((sig) => sig.status === 'ACTIVE' || sig.status === 'PENDING');
     }
 
     return items;
@@ -995,7 +1208,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (els.tf1) els.tf1.textContent = state.timeframe;
       if (els.tf2) els.tf2.textContent = 'H1/H4';
       if (els.strategy) els.strategy.textContent = 'SMC_STANDBY';
-      if (els.strategySub) els.strategySub.textContent = `${state.futureSetups.length} Future Setups Queued`;
+      if (els.strategySub) els.strategySub.textContent = `${state.futureSetups.length} Pending Setups Queued`;
       if (els.entry) els.entry.textContent = '—';
       if (els.sl) els.sl.textContent = '—';
       if (els.slPips) els.slPips.textContent = '— Pips';
@@ -1011,7 +1224,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const nextF = state.futureSetups[0];
       if (els.reason) {
         els.reason.textContent = nextF
-          ? `No active trigger at current spot (${formatPrice(state.goldPrice)}). Closest upcoming zone: ${nextF.timeframe} ${nextF.direction} ${nextF.strategy} at ${formatPrice(nextF.entry_price)} (${nextF.distance_pips} pips away).`
+          ? `No active trigger at current spot (${formatPrice(state.goldPrice)}). Closest pending zone: ${nextF.timeframe} ${nextF.direction} (${nextF.confluences?.smc?.zone || nextF.strategy}) at ${formatPrice(nextF.entry)} (${nextF.distance_pips} pips away).`
           : `Monitoring ${state.timeframe} & multi-TF OHLCV structure at ${formatPrice(state.goldPrice)} — awaiting OB/FVG/EMA 9-15 confluence.`;
       }
       if (els.score) els.score.textContent = '—';
@@ -1026,44 +1239,47 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const isLong = sig.direction === 'LONG' || sig.direction === 'BUY';
-    const isFuture = sig.status === 'FUTURE_SETUP';
-    const buySellLabel = isLong ? 'BUY' : 'SELL';
+    const isBuy = sig.direction === 'BUY';
+    const isPending = sig.status === 'PENDING';
+    const tp1Obj = sig.takeProfits?.[0];
+    const tp2Obj = sig.takeProfits?.[1];
+    const tp3Obj = sig.takeProfits?.[2];
+
     if (els.badge) {
       els.badge.style.cssText = '';
-      if (isFuture) {
+      if (isPending) {
         els.badge.className = 'signal-type-badge';
         els.badge.style.cssText = 'background:rgba(245,194,66,0.15);border:1px solid rgba(245,194,66,0.45);color:#f5c242;';
-        els.badge.innerHTML = `<i data-lucide="clock"></i> <span id="hero-signal-label">${sig.isDemo ? '[DEMO] ' : ''}FUTURE ${buySellLabel} SETUP (${sig.timeframe}) • ${sig.distance_pips} PIPS AWAY</span>`;
+        els.badge.innerHTML = `<i data-lucide="clock"></i> <span id="hero-signal-label">${sig.isDemo ? '[DEMO] ' : ''}PENDING ${sig.direction} SETUP (${sig.timeframe}) • ${sig.distance_pips} PIPS AWAY</span>`;
       } else {
-        els.badge.className = `signal-type-badge ${isLong ? 'signal-buy' : 'signal-sell'}`;
-        els.badge.innerHTML = `<i data-lucide="${isLong ? 'trending-up' : 'trending-down'}"></i> <span id="hero-signal-label">${sig.isDemo ? '[DEMO] ' : ''}LIVE ${buySellLabel} SIGNAL (${sig.timeframe})</span>`;
+        els.badge.className = `signal-type-badge ${isBuy ? 'signal-buy' : 'signal-sell'}`;
+        els.badge.innerHTML = `<i data-lucide="${isBuy ? 'trending-up' : 'trending-down'}"></i> <span id="hero-signal-label">${sig.isDemo ? '[DEMO] ' : ''}${sig.status} ${sig.direction} SIGNAL (${sig.timeframe})</span>`;
       }
     }
 
     if (els.tf1) els.tf1.textContent = sig.timeframe;
     if (els.tf2) els.tf2.textContent = state.timeframe;
-    if (els.strategy) els.strategy.textContent = sig.strategy;
-    if (els.strategySub) els.strategySub.textContent = isFuture ? `Pending Trigger (${sig.distance_pips} pips)` : 'Active Confluence Zone';
+    if (els.strategy) els.strategy.textContent = sig.confluences?.smc?.structure || sig.strategy;
+    if (els.strategySub) els.strategySub.textContent = isPending ? `Pending Trigger (${sig.distance_pips} pips)` : sig.confluences?.ema?.note || 'Active Confluence Zone';
 
-    if (els.entry) els.entry.textContent = formatPrice(sig.entry_price);
-    if (els.sl) els.sl.textContent = formatPrice(sig.stop_loss);
-    if (els.tp1) els.tp1.textContent = formatPrice(sig.tp1);
-    if (els.tp2) els.tp2.textContent = formatPrice(sig.tp2);
-    if (els.tp3) els.tp3.textContent = formatPrice(sig.tp3);
+    if (els.entry) els.entry.textContent = formatPrice(sig.entry);
+    if (els.sl) els.sl.textContent = formatPrice(sig.stopLoss);
+    if (els.tp1) els.tp1.textContent = formatPrice(tp1Obj?.price);
+    if (els.tp2) els.tp2.textContent = formatPrice(tp2Obj?.price);
+    if (els.tp3) els.tp3.textContent = formatPrice(tp3Obj?.price);
 
-    const slPips = Math.round(Math.abs(sig.entry_price - sig.stop_loss) * 10);
-    const tp1Pips = Math.round(Math.abs(sig.tp1 - sig.entry_price) * 10);
-    const tp2Pips = sig.tp2 ? Math.round(Math.abs(sig.tp2 - sig.entry_price) * 10) : null;
-    const tp3Pips = sig.tp3 ? Math.round(Math.abs(sig.tp3 - sig.entry_price) * 10) : null;
+    const slPips = Math.round(Math.abs(sig.entry - sig.stopLoss) * 10);
+    const tp1Pips = tp1Obj ? Math.round(Math.abs(tp1Obj.price - sig.entry) * 10) : null;
+    const tp2Pips = tp2Obj ? Math.round(Math.abs(tp2Obj.price - sig.entry) * 10) : null;
+    const tp3Pips = tp3Obj ? Math.round(Math.abs(tp3Obj.price - sig.entry) * 10) : null;
 
     if (els.slPips) els.slPips.textContent = `-${slPips} Pips`;
-    if (els.tp1Pips) els.tp1Pips.textContent = `+${tp1Pips} Pips (Close 50%)`;
-    if (els.tp2Pips) els.tp2Pips.textContent = tp2Pips != null ? `+${tp2Pips} Pips (Runner)` : '—';
-    if (els.tp3Pips) els.tp3Pips.textContent = tp3Pips != null ? `+${tp3Pips} Pips (Max HTF)` : '—';
-    if (els.rr) els.rr.textContent = `1 : ${Number(sig.rr_ratio || 2.0).toFixed(1)}`;
+    if (els.tp1Pips) els.tp1Pips.textContent = tp1Pips != null ? `+${tp1Pips} Pips (Close ${tp1Obj.partialClosePct ?? 50}%)` : '—';
+    if (els.tp2Pips) els.tp2Pips.textContent = tp2Pips != null ? `+${tp2Pips} Pips (1:${tp2Obj.rr})` : '—';
+    if (els.tp3Pips) els.tp3Pips.textContent = tp3Pips != null ? `+${tp3Pips} Pips (1:${tp3Obj.rr})` : '—';
+    if (els.rr) els.rr.textContent = sig.riskReward || '1 : 2.0';
     if (els.rrSub) els.rrSub.textContent = `ATR(${sig.indicators?.atr14 ?? '14'}) Verified`;
-    if (els.reason) els.reason.textContent = sig.reason || 'Multi-TF OHLCV Confluence';
+    if (els.reason) els.reason.textContent = `${sig.confluences?.smc?.zone || ''} • ${sig.confluences?.priceAction?.pattern || ''} • ${sig.confluences?.ema?.note || ''}`;
 
     const conf = Number(sig.confidence || 0);
     const inst = Number(sig.confidence_inst ?? conf);
@@ -1086,80 +1302,111 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function renderSignalCardHtml(sig, isActive) {
-    const isLong = sig.direction === 'LONG' || sig.direction === 'BUY';
-    const isFuture = sig.status === 'FUTURE_SETUP';
-    const dirClass = isLong ? 'sig-long' : 'sig-short';
-    const statusBorderClass = isFuture ? 'sig-predictive' : '';
-    const badgeClass = isLong ? 'sig-dir-long' : 'sig-dir-short';
+    const isBuy = sig.direction === 'BUY';
+    const isPending = sig.status === 'PENDING';
+    const dirClass = isBuy ? 'sig-long' : 'sig-short';
+    const statusBorderClass = isPending ? 'sig-predictive' : '';
+    const badgeClass = isBuy ? 'sig-dir-long' : 'sig-dir-short';
     const confClass = sig.confidence >= 85 ? 'sig-conf-high' : sig.confidence >= 70 ? 'sig-conf-med' : 'sig-conf-low';
 
     const statusBadge = sig.isDemo
-      ? `<span class="badge-demo-tag">DEMO PREVIEW</span>`
-      : isFuture
+      ? `<span class="badge-demo-tag">DEMO • ${escapeHtml(sig.status)}</span>`
+      : isPending
         ? `<span class="badge-future-amber">⏳ PENDING • ${sig.distance_pips}p</span>`
-        : `<span class="badge-live-pulse">● LIVE NOW</span>`;
+        : `<span class="badge-live-pulse">● ${escapeHtml(sig.status)}</span>`;
 
-    const ind = sig.indicators || {};
-    const chips = [
-      ind.ema9 != null ? `<span class="ind-chip">EMA9 <strong>$${ind.ema9}</strong></span>` : '',
-      ind.ema15 != null ? `<span class="ind-chip">EMA15 <strong>$${ind.ema15}</strong></span>` : '',
-      ind.rsi14 != null ? `<span class="ind-chip">RSI <strong>${ind.rsi14}</strong></span>` : '',
-      ind.atr14 != null ? `<span class="ind-chip">ATR <strong>${ind.atr14}</strong></span>` : '',
-      ind.ob ? `<span class="ind-chip">OB <strong>$${ind.ob[0]}–$${ind.ob[1]}</strong></span>` : '',
-      ind.fvg ? `<span class="ind-chip">FVG <strong>$${ind.fvg[0]}–$${ind.fvg[1]}</strong></span>` : '',
-    ].filter(Boolean).join('');
+    const smcC = sig.confluences?.smc || {};
+    const paC = sig.confluences?.priceAction || {};
+    const emaC = sig.confluences?.ema || {};
+    const biasClass = smcC.bias === 'BULLISH' ? 'bias-bullish' : smcC.bias === 'BEARISH' ? 'bias-bearish' : 'bias-neutral';
+
+    const tpCells = (sig.takeProfits || []).slice(0, 3).map((tp) => {
+      const colorStyle = tp.level === 1 ? 'var(--emerald)' : tp.level === 2 ? 'var(--gold-primary)' : 'var(--gold-bright)';
+      const sub = tp.partialClosePct ? `Close ${tp.partialClosePct}% • 1:${tp.rr}` : `1:${tp.rr}`;
+      return `
+        <div class="sig-level-cell">
+          <span class="sig-level-label">TP${tp.level}</span>
+          <span class="sig-level-val tabular-nums" style="color:${colorStyle};">${formatPrice(tp.price)}</span>
+          <span class="sig-zone-sub">${escapeHtml(sub)}</span>
+        </div>
+      `;
+    }).join('');
+
+    const zoneRangeStr = Array.isArray(sig.entryZone) && sig.entryZone.length === 2
+      ? `Zone ${Number(sig.entryZone[0]).toFixed(2)}–${Number(sig.entryZone[1]).toFixed(2)}`
+      : (isPending ? 'Trigger Zone' : 'Market Execution');
 
     const inst = sig.confidence_inst ?? sig.confidence;
     const macro = sig.confidence_macro ?? sig.confidence;
     const tech = sig.confidence_tech ?? sig.confidence;
+    const tagsHtml = (sig.tags || []).map((t) => `<span class="sig-tag-pill">${escapeHtml(t)}</span>`).join('');
 
     return {
       className: `sig-item sig-rect-card ${dirClass} ${statusBorderClass}${isActive ? ' sig-active' : ''}`,
       html: `
         <div class="sig-item-header">
           <div class="sig-header-badges">
-            <span class="sig-dir-badge ${badgeClass}">${isLong ? '▲ BUY' : '▼ SELL'}</span>
+            <span class="sig-dir-badge ${badgeClass}">${isBuy ? '▲ BUY' : '▼ SELL'}</span>
             ${statusBadge}
+            <span class="sig-symbol-pill">${escapeHtml(sig.symbol)}</span>
             <button type="button" class="sig-tf-chip" data-switch-tf="${escapeHtml(sig.timeframe)}" title="Sync terminal to ${escapeHtml(sig.timeframe)}">${escapeHtml(sig.timeframe)}</button>
-            <span class="sig-strategy-tag">${escapeHtml(sig.strategy)}</span>
           </div>
-          <span class="sig-conf-badge ${confClass}">${sig.confidence}%</span>
+          <div class="sig-header-right">
+            <span class="sig-rr">${escapeHtml(sig.riskReward)}</span>
+            <span class="sig-conf-badge ${confClass}">${sig.confidence}%</span>
+          </div>
         </div>
 
-        <div class="sig-reason">${escapeHtml(sig.reason)}</div>
-
-        ${chips ? `<div class="sig-indicator-chips">${chips}</div>` : ''}
+        <div class="sig-confluences-box">
+          <div class="sig-conf-row">
+            <span class="sig-conf-pillar pillar-smc">SMC</span>
+            <span class="sig-conf-text">
+              <span class="sig-bias-pill ${biasClass}">${escapeHtml(smcC.bias || 'NEUTRAL')}</span>
+              <strong>${escapeHtml(smcC.structure || '—')}</strong> • ${escapeHtml(smcC.zone || '—')}
+              ${smcC.liquidity ? `<span style="color:var(--text-dim);"> (${escapeHtml(smcC.liquidity)})</span>` : ''}
+            </span>
+          </div>
+          <div class="sig-conf-row">
+            <span class="sig-conf-pillar pillar-pa">PA</span>
+            <span class="sig-conf-text">
+              <strong>${escapeHtml(paC.pattern || '—')}</strong>
+              ${paC.keyLevel ? ` @ <span class="font-mono">${escapeHtml(paC.keyLevel)}</span>` : ''}
+            </span>
+          </div>
+          <div class="sig-conf-row">
+            <span class="sig-conf-pillar pillar-ema">EMA 9/15</span>
+            <span class="sig-conf-text">
+              <strong>${escapeHtml(emaC.alignment || 'FLAT')}</strong> • ${escapeHtml(emaC.note || '')}
+            </span>
+          </div>
+        </div>
 
         <div class="sig-levels-grid">
           <div class="sig-level-cell">
-            <span class="sig-level-label">${isFuture ? 'ZONE' : 'ENTRY'}</span>
-            <span class="sig-level-val entry-val tabular-nums">${formatPrice(sig.entry_price)}</span>
+            <span class="sig-level-label">${isPending ? 'ENTRY ZONE' : 'ENTRY'}</span>
+            <span class="sig-level-val entry-val tabular-nums">${formatPrice(sig.entry)}</span>
+            <span class="sig-zone-sub">${escapeHtml(zoneRangeStr)}</span>
           </div>
           <div class="sig-level-cell">
-            <span class="sig-level-label">SL</span>
-            <span class="sig-level-val sl-val tabular-nums">${formatPrice(sig.stop_loss)}</span>
+            <span class="sig-level-label">STOP LOSS</span>
+            <span class="sig-level-val sl-val tabular-nums">${formatPrice(sig.stopLoss)}</span>
+            <span class="sig-zone-sub">-${Math.round(Math.abs(sig.entry - sig.stopLoss) * 10)} pips</span>
           </div>
-          <div class="sig-level-cell">
-            <span class="sig-level-label">TP1 (1:2)</span>
-            <span class="sig-level-val tp-val tabular-nums">${formatPrice(sig.tp1)}</span>
-          </div>
-          <div class="sig-level-cell">
-            <span class="sig-level-label">TP2</span>
-            <span class="sig-level-val tabular-nums" style="color:var(--gold-primary);">${formatPrice(sig.tp2)}</span>
-          </div>
-          <div class="sig-level-cell">
-            <span class="sig-level-label">TP3</span>
-            <span class="sig-level-val tabular-nums" style="color:var(--gold-bright);">${formatPrice(sig.tp3)}</span>
-          </div>
+          ${tpCells}
+        </div>
+
+        <div class="sig-meta-strip">
+          ${sig.invalidationNote ? `<span class="sig-invalidation-note">⚠ ${escapeHtml(sig.invalidationNote)}</span>` : '<span></span>'}
+          ${sig.expiresAt ? `<span class="font-mono">Exp: ${formatUtcTimestamp(sig.expiresAt)}</span>` : ''}
         </div>
 
         <div class="sig-footer">
-          <span class="sig-rr">Min RR 1:${Number(sig.rr_ratio || 2).toFixed(1)}</span>
-          <span class="sig-time">${escapeHtml(sig.timeframe)} • ${formatUtcTimestamp(sig.opened_at)}</span>
+          <div class="sig-tags-row">${tagsHtml}</div>
+          <span class="sig-time">${formatUtcTimestamp(sig.createdAt)}</span>
         </div>
 
         <div class="sig-expand-btn" onclick="toggleSigExpand(this)">
-          <i data-lucide="chevron-down"></i> 3-Pillar Breakdown
+          <i data-lucide="chevron-down"></i> 3-Pillar Confidence Breakdown
         </div>
         <div class="sig-expanded-detail" style="display:none;">
           <div class="sig-pillar-row">
@@ -1292,17 +1539,18 @@ document.addEventListener('DOMContentLoaded', () => {
       const div = document.createElement('div');
       div.className = 'predictive-item';
       div.style.cursor = 'pointer';
-      const isLong = setup.direction === 'LONG' || setup.direction === 'BUY';
-      const dirColor = isLong ? 'var(--emerald)' : 'var(--ruby)';
+      const isBuy = setup.direction === 'BUY';
+      const dirColor = isBuy ? 'var(--emerald)' : 'var(--ruby)';
+      const tp1Val = setup.takeProfits?.[0]?.price;
       div.innerHTML = `
         <div class="pred-header">
-          <span class="pred-alert-tag"><i data-lucide="clock"></i> FUTURE SETUP • ${setup.distance_pips} PIPS</span>
+          <span class="pred-alert-tag"><i data-lucide="clock"></i> PENDING SETUP • ${setup.distance_pips} PIPS</span>
           <span class="pred-tf">${escapeHtml(setup.timeframe)}</span>
         </div>
-        <div class="pred-desc">${escapeHtml(setup.reason)}</div>
+        <div class="pred-desc">${escapeHtml(setup.confluences?.smc?.zone || setup.reason)}</div>
         <div style="display:flex;align-items:center;justify-content:space-between;margin-top:6px;">
-          <span class="pred-price" style="color:${dirColor};">${isLong ? 'BUY' : 'SELL'} @ ${formatPrice(setup.entry_price)}</span>
-          <span style="font-size:10px;color:var(--text-dim);">SL ${formatPrice(setup.stop_loss)} • TP1 ${formatPrice(setup.tp1)}</span>
+          <span class="pred-price" style="color:${dirColor};">${setup.direction} @ ${formatPrice(setup.entry)}</span>
+          <span style="font-size:10px;color:var(--text-dim);">SL ${formatPrice(setup.stopLoss)} • TP1 ${formatPrice(tp1Val)}</span>
         </div>
       `;
       div.addEventListener('click', () => {
@@ -1396,13 +1644,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function setTradingViewEnlarged(enlarge) {
-    const section = document.getElementById('tradingview-chart-section');
+    const shell = document.getElementById('tv-chart-shell');
     const btn = document.getElementById('btn-tv-enlarge');
     const label = document.getElementById('btn-tv-enlarge-label');
-    if (!section || !btn) return;
+    if (!shell || !btn) return;
 
     state.tvEnlarged = Boolean(enlarge);
-    section.classList.toggle('tv-fullscreen', state.tvEnlarged);
+    shell.classList.toggle('tv-chart-shell--expanded', state.tvEnlarged);
     document.body.classList.toggle('tv-enlarged-lock', state.tvEnlarged);
     btn.setAttribute('aria-expanded', state.tvEnlarged ? 'true' : 'false');
 
@@ -1415,7 +1663,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Prompt TradingView `autosize: true` iframe to adapt to the new container height/width
     setTimeout(() => {
       window.dispatchEvent(new Event('resize'));
-    }, 60);
+    }, 80);
   }
 
   function initTradingViewControls() {
@@ -1751,50 +1999,54 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const sig = state.signal || state.futureSetups[0];
     if (sig) {
+      const tp1Val = sig.takeProfits?.[0]?.price;
+      const tp2Val = sig.takeProfits?.[1]?.price;
+      const tp3Val = sig.takeProfits?.[2]?.price;
+
       state.lwSeries.entryLine = series.createPriceLine({
-        price: sig.entry_price,
+        price: sig.entry,
         color: '#f5c242',
         lineWidth: 2,
         lineStyle: window.LightweightCharts.LineStyle.Solid,
         axisLabelVisible: true,
-        title: `${sig.status === 'FUTURE_SETUP' ? 'FUTURE' : 'ENTRY'} ${formatPrice(sig.entry_price)}`,
+        title: `${sig.status === 'PENDING' ? 'PENDING' : 'ENTRY'} ${formatPrice(sig.entry)}`,
       });
       state.lwSeries.slLine = series.createPriceLine({
-        price: sig.stop_loss,
+        price: sig.stopLoss,
         color: '#ef4444',
         lineWidth: 1.5,
         lineStyle: window.LightweightCharts.LineStyle.Dashed,
         axisLabelVisible: true,
-        title: `SL ${formatPrice(sig.stop_loss)}`,
+        title: `SL ${formatPrice(sig.stopLoss)}`,
       });
-      if (sig.tp1) {
+      if (tp1Val) {
         state.lwSeries.tp1Line = series.createPriceLine({
-          price: sig.tp1,
+          price: tp1Val,
           color: '#10b981',
           lineWidth: 1.5,
           lineStyle: window.LightweightCharts.LineStyle.Dotted,
           axisLabelVisible: true,
-          title: `TP1 ${formatPrice(sig.tp1)}`,
+          title: `TP1 ${formatPrice(tp1Val)}`,
         });
       }
-      if (sig.tp2) {
+      if (tp2Val) {
         state.lwSeries.tp2Line = series.createPriceLine({
-          price: sig.tp2,
+          price: tp2Val,
           color: '#ffd700',
           lineWidth: 1,
           lineStyle: window.LightweightCharts.LineStyle.Dotted,
           axisLabelVisible: true,
-          title: `TP2 ${formatPrice(sig.tp2)}`,
+          title: `TP2 ${formatPrice(tp2Val)}`,
         });
       }
-      if (sig.tp3) {
+      if (tp3Val) {
         state.lwSeries.tp3Line = series.createPriceLine({
-          price: sig.tp3,
+          price: tp3Val,
           color: '#fff200',
           lineWidth: 1,
           lineStyle: window.LightweightCharts.LineStyle.LargeDashed,
           axisLabelVisible: true,
-          title: `TP3 ${formatPrice(sig.tp3)}`,
+          title: `TP3 ${formatPrice(tp3Val)}`,
         });
       }
     }
@@ -2424,8 +2676,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const atr = state.indicators?.atr14 || 8.0;
 
     if (sig && !entryEl.value) {
-      entryEl.value = Number(sig.entry_price).toFixed(2);
-      slEl.value = Number(sig.stop_loss).toFixed(2);
+      entryEl.value = Number(sig.entry).toFixed(2);
+      slEl.value = Number(sig.stopLoss).toFixed(2);
       if (atrEl) atrEl.value = Number(sig.indicators?.atr14 || atr).toFixed(2);
       state.calcSeeded = true;
     } else if (state.goldPrice && !entryEl.value) {
@@ -2587,8 +2839,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const eEl = document.getElementById('calc-entry');
         const sEl = document.getElementById('calc-sl');
         const aEl = document.getElementById('calc-atr');
-        if (eEl) eEl.value = Number(s.entry_price).toFixed(2);
-        if (sEl) sEl.value = Number(s.stop_loss).toFixed(2);
+        if (eEl) eEl.value = Number(s.entry).toFixed(2);
+        if (sEl) sEl.value = Number(s.stopLoss).toFixed(2);
         if (aEl && s.indicators?.atr14) aEl.value = Number(s.indicators.atr14).toFixed(2);
         document.getElementById('btn-recalc')?.click();
       }

@@ -418,6 +418,200 @@ function computePillars({ direction, instPoints, macroSnapshot, ema9, ema15, ema
   return { total, inst, macro, tech };
 }
 
+const TF_SECONDS = { M1: 60, M5: 300, M15: 900, M30: 1800, H1: 3600, H4: 14400, D1: 86400 };
+
+function buildConfluencesAndMeta({
+  tf,
+  dir,
+  entry,
+  sl,
+  zoneObj = null,
+  zoneKindLabel = null,
+  choch,
+  liqSweep,
+  pa,
+  swings,
+  ema9,
+  ema15,
+  emaTrend,
+  emaCross,
+  status,
+  nowIso,
+}) {
+  const isLong = dir === 'LONG';
+  const tfSec = TF_SECONDS[tf] || 300;
+  const expiryHorizonSec = status === 'LIVE' ? tfSec * 12 : tfSec * 24;
+  const expiresAt = new Date(new Date(nowIso).getTime() + expiryHorizonSec * 1000).toISOString();
+
+  const entryZone = zoneObj && Number.isFinite(zoneObj.low) && Number.isFinite(zoneObj.high)
+    ? [Number(zoneObj.low.toFixed(2)), Number(zoneObj.high.toFixed(2))]
+    : undefined;
+
+  const structure = choch?.detected && choch.direction === dir
+    ? `${isLong ? 'Bullish' : 'Bearish'} CHoCH/BOS @ $${choch.breakLevel}`
+    : `${isLong ? 'Bullish' : 'Bearish'} SMC Structure`;
+
+  const zoneText = zoneObj && entryZone
+    ? `${tf} ${zoneKindLabel || (isLong ? 'Demand Zone' : 'Supply Zone')} $${entryZone[0].toFixed(2)}–$${entryZone[1].toFixed(2)}`
+    : `${tf} ${zoneKindLabel || (isLong ? 'Demand Pivot' : 'Supply Pivot')} @ $${Number(entry).toFixed(2)}`;
+
+  let liquidityText;
+  if (liqSweep?.swept && liqSweep.direction === dir && liqSweep.level != null) {
+    liquidityText = `${isLong ? 'Sell-side' : 'Buy-side'} Sweep @ $${liqSweep.level}`;
+  } else if (isLong && swings?.swingLow != null) {
+    liquidityText = `Swing Low Pool @ $${swings.swingLow}`;
+  } else if (!isLong && swings?.swingHigh != null) {
+    liquidityText = `Swing High Pool @ $${swings.swingHigh}`;
+  }
+
+  const smcBias = emaTrend === 'BULLISH' || emaTrend === 'BEARISH'
+    ? emaTrend
+    : (choch?.direction === 'LONG' ? 'BULLISH' : choch?.direction === 'SHORT' ? 'BEARISH' : 'NEUTRAL');
+
+  const paPattern = pa?.pattern && pa.pattern !== 'NONE' && (pa.dir === dir || status === 'LIVE')
+    ? pa.desc
+    : `Awaiting ${tf} ${isLong ? 'Bullish Pin / Engulfing' : 'Bearish Pin / Engulfing'} reaction`;
+
+  const keyLevel = pa?.trigger != null
+    ? `$${Number(pa.trigger).toFixed(2)}`
+    : (entryZone ? `$${entryZone[isLong ? 1 : 0].toFixed(2)}` : `$${Number(entry).toFixed(2)}`);
+
+  let emaAlignment = 'FLAT';
+  if (emaCross === 'BULLISH_CROSS' || emaCross === 'BEARISH_CROSS') {
+    emaAlignment = emaCross;
+  } else if (emaTrend === 'BULLISH') {
+    emaAlignment = 'BULLISH_TREND';
+  } else if (emaTrend === 'BEARISH') {
+    emaAlignment = 'BEARISH_TREND';
+  }
+
+  const emaNote = ema9 != null && ema15 != null
+    ? `EMA 9 ($${ema9}) ${ema9 > ema15 ? '>' : ema9 < ema15 ? '<' : '='} EMA 15 ($${ema15})`
+    : 'EMA 9/15 warming up';
+
+  const invalidationNote = isLong
+    ? `${tf} candle close below $${Number(sl).toFixed(2)} invalidates setup`
+    : `${tf} candle close above $${Number(sl).toFixed(2)} invalidates setup`;
+
+  const tags = [];
+  if (choch?.detected && choch.direction === dir) tags.push('BOS/CHoCH');
+  else tags.push('SMC');
+  if (zoneKindLabel?.includes('FVG')) tags.push('FVG');
+  else if (zoneKindLabel?.includes('OB') || zoneObj) tags.push('OB');
+  if (liqSweep?.swept && liqSweep.direction === dir) tags.push('Liq Sweep');
+  if (ema9 != null && ema15 != null) tags.push(ema9 >= ema15 ? 'EMA 9>15' : 'EMA 9<15');
+  if (pa?.pattern && pa.pattern !== 'NONE' && pa.dir === dir) {
+    tags.push(pa.pattern.includes('PIN') ? 'Pin Bar' : pa.pattern.includes('ENGULF') ? 'Engulfing' : 'PA');
+  }
+
+  return {
+    entryZone,
+    expiresAt,
+    invalidationNote,
+    confluences: {
+      smc: {
+        structure,
+        zone: zoneText,
+        ...(liquidityText ? { liquidity: liquidityText } : {}),
+        bias: smcBias,
+      },
+      priceAction: {
+        pattern: paPattern,
+        keyLevel,
+      },
+      ema: {
+        alignment: emaAlignment,
+        ...(ema9 != null ? { ema9 } : {}),
+        ...(ema15 != null ? { ema15 } : {}),
+        note: emaNote,
+      },
+    },
+    tags: tags.slice(0, 4),
+  };
+}
+
+export function toSignalItem(row) {
+  const dirUpper = String(row.direction || '').toUpperCase();
+  const direction = dirUpper === 'SHORT' || dirUpper === 'SELL' ? 'SELL' : 'BUY';
+
+  const statusMap = {
+    LIVE: 'ACTIVE',
+    ACTIVE: 'ACTIVE',
+    FUTURE_SETUP: 'PENDING',
+    PENDING: 'PENDING',
+    HIT_TP1: 'TP1_HIT',
+    TP1_HIT: 'TP1_HIT',
+    HIT_TP2: 'TP2_HIT',
+    TP2_HIT: 'TP2_HIT',
+    HIT_TP3: 'TP3_HIT',
+    TP3_HIT: 'TP3_HIT',
+    HIT_SL: 'SL_HIT',
+    SL_HIT: 'SL_HIT',
+    EXPIRED: 'EXPIRED',
+    CLOSED: 'EXPIRED',
+  };
+  const status = statusMap[String(row.status || '').toUpperCase()] || 'PENDING';
+  const entry = Number(row.entry ?? row.entry_price ?? 0);
+  const stopLoss = Number(row.stopLoss ?? row.stop_loss ?? 0);
+  const riskDist = Math.abs(entry - stopLoss);
+  const ind = row.indicators_json || row.indicators || {};
+
+  const tp1 = row.tp1 != null ? Number(row.tp1) : null;
+  const tp2 = row.tp2 != null ? Number(row.tp2) : null;
+  const tp3 = row.tp3 != null ? Number(row.tp3) : null;
+  const calcRr = (price, fallback) =>
+    riskDist > 0 && price != null ? Number((Math.abs(price - entry) / riskDist).toFixed(1)) : fallback;
+
+  const takeProfits = Array.isArray(row.takeProfits) && row.takeProfits.length > 0
+    ? row.takeProfits
+    : [
+        tp1 != null ? { level: 1, price: tp1, rr: calcRr(tp1, 2.0), partialClosePct: 50 } : null,
+        tp2 != null ? { level: 2, price: tp2, rr: calcRr(tp2, 3.5), partialClosePct: 30 } : null,
+        tp3 != null ? { level: 3, price: tp3, rr: calcRr(tp3, 6.0), partialClosePct: 20 } : null,
+      ].filter(Boolean);
+
+  const rrVal = Number(row.rr_ratio ?? takeProfits[0]?.rr ?? 2.0);
+  const confluences = row.confluences || ind.confluences || {
+    smc: {
+      structure: ind.choch ? `${direction === 'BUY' ? 'Bullish' : 'Bearish'} CHoCH` : `${direction === 'BUY' ? 'Bullish' : 'Bearish'} SMC Structure`,
+      zone: Array.isArray(ind.ob) ? `${row.timeframe || 'M5'} OB $${ind.ob[0]}–$${ind.ob[1]}` : (Array.isArray(ind.fvg) ? `${row.timeframe || 'M5'} FVG $${ind.fvg[0]}–$${ind.fvg[1]}` : `${row.timeframe || 'M5'} Entry @ $${entry.toFixed(2)}`),
+      bias: direction === 'BUY' ? 'BULLISH' : 'BEARISH',
+    },
+    priceAction: {
+      pattern: ind.price_action && ind.price_action !== 'NONE' ? ind.price_action : (row.reason || 'Order Flow Confirmation'),
+      keyLevel: `$${entry.toFixed(2)}`,
+    },
+    ema: {
+      alignment: ind.ema_cross || (ind.ema_trend === 'BULLISH' ? 'BULLISH_TREND' : ind.ema_trend === 'BEARISH' ? 'BEARISH_TREND' : 'FLAT'),
+      ...(ind.ema9 != null ? { ema9: Number(ind.ema9) } : {}),
+      ...(ind.ema15 != null ? { ema15: Number(ind.ema15) } : {}),
+      note: ind.ema9 != null && ind.ema15 != null ? `EMA 9 ($${ind.ema9}) / EMA 15 ($${ind.ema15})` : 'EMA 9/15 trend filter',
+    },
+  };
+
+  const entryZone = row.entryZone || ind.entry_zone || (Array.isArray(ind.ob) ? ind.ob : Array.isArray(ind.fvg) ? ind.fvg : undefined);
+  const tags = Array.isArray(row.tags) ? row.tags : (Array.isArray(ind.tags) ? ind.tags : [row.strategy || 'SMC', row.timeframe || 'M5']);
+
+  return {
+    id: String(row.id),
+    symbol: row.symbol || row.pair || 'XAU/USD',
+    direction,
+    timeframe: row.timeframe || 'M5',
+    status,
+    entry,
+    ...(entryZone ? { entryZone } : {}),
+    stopLoss,
+    takeProfits,
+    riskReward: row.riskReward || `1:${rrVal.toFixed(1)}`,
+    confidence: Number(row.confidence ?? 75),
+    createdAt: row.createdAt || row.opened_at || new Date().toISOString(),
+    ...((row.expiresAt || ind.expires_at) ? { expiresAt: row.expiresAt || ind.expires_at } : {}),
+    ...((row.invalidationNote || ind.invalidation_note) ? { invalidationNote: row.invalidationNote || ind.invalidation_note } : {}),
+    confluences,
+    tags,
+  };
+}
+
 /**
  * Analyze a single timeframe's OHLCV candles deterministically.
  */
@@ -546,6 +740,32 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
         ? `PA_${pa.pattern}`
         : 'EMA_9_15_Ribbon';
 
+    const primaryZone = obDist <= atr14 * 0.35 && ob
+      ? ob
+      : (fvgDist <= atr14 * 0.35 && fvg ? fvg : null);
+    const zoneLabel = obDist <= atr14 * 0.35 && ob
+      ? `${isLong ? 'Demand' : 'Supply'} OB`
+      : (fvgDist <= atr14 * 0.35 && fvg ? `${isLong ? 'Bullish' : 'Bearish'} FVG` : 'EMA Ribbon');
+
+    const meta = buildConfluencesAndMeta({
+      tf,
+      dir,
+      entry: spot,
+      sl,
+      zoneObj: primaryZone,
+      zoneKindLabel: zoneLabel,
+      choch,
+      liqSweep,
+      pa,
+      swings,
+      ema9,
+      ema15,
+      emaTrend,
+      emaCross,
+      status: 'LIVE',
+      nowIso,
+    });
+
     liveSignals.push({
       id: `SMC-${tf}-${dir}-${bucketTs}`,
       source: 'SMC_ENGINE',
@@ -565,7 +785,14 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       confidence_macro: pillars.macro,
       confidence_tech: pillars.tech,
       distance_pips: 0.0,
-      indicators_json: indicatorsBase,
+      indicators_json: {
+        ...indicatorsBase,
+        entry_zone: meta.entryZone || null,
+        expires_at: meta.expiresAt,
+        invalidation_note: meta.invalidationNote,
+        confluences: meta.confluences,
+        tags: meta.tags,
+      },
       reason: `${factors.join(' + ')} | ATR(14): ${atr14} | RSI(14): ${rsi14} | 1:2 Min RR Verified`,
       opened_at: nowIso,
       updated_at: nowIso,
@@ -584,6 +811,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       strategy: 'OB_Liquidity_Sweep',
       entry: nearestDemandOB.high,
       invalidation: nearestDemandOB.low,
+      zoneObj: nearestDemandOB,
       desc: `Untested ${tf} Demand OB [$${nearestDemandOB.low}–$${nearestDemandOB.high}]`,
       pts: 24,
     });
@@ -595,6 +823,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       strategy: 'FVG_Pullback_EMA',
       entry: nearestBullFVG.mid,
       invalidation: nearestBullFVG.low,
+      zoneObj: nearestBullFVG,
       desc: `Unfilled ${tf} Bullish FVG [$${nearestBullFVG.low}–$${nearestBullFVG.high}]`,
       pts: 20,
     });
@@ -606,6 +835,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       strategy: 'OB_Liquidity_Sweep',
       entry: nearestSupplyOB.low,
       invalidation: nearestSupplyOB.high,
+      zoneObj: nearestSupplyOB,
       desc: `Untested ${tf} Supply OB [$${nearestSupplyOB.low}–$${nearestSupplyOB.high}]`,
       pts: 24,
     });
@@ -617,6 +847,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       strategy: 'FVG_Pullback_EMA',
       entry: nearestBearFVG.mid,
       invalidation: nearestBearFVG.high,
+      zoneObj: nearestBearFVG,
       desc: `Unfilled ${tf} Bearish FVG [$${nearestBearFVG.low}–$${nearestBearFVG.high}]`,
       pts: 20,
     });
@@ -630,6 +861,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       strategy: 'ICT_Liquidity_Sweep',
       entry: swings.swingLow,
       invalidation: Number((swings.swingLow - atr14 * 1.2).toFixed(2)),
+      zoneObj: null,
       desc: `${tf} Swing Low Liquidity Pool at $${swings.swingLow}`,
       pts: 18,
     });
@@ -641,6 +873,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       strategy: 'ICT_Liquidity_Sweep',
       entry: swings.swingHigh,
       invalidation: Number((swings.swingHigh + atr14 * 1.2).toFixed(2)),
+      zoneObj: null,
       desc: `${tf} Swing High Liquidity Pool at $${swings.swingHigh}`,
       pts: 18,
     });
@@ -653,6 +886,7 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       strategy: 'EMA_9_15_Pullback',
       entry: ema15,
       invalidation: null,
+      zoneObj: ema9 != null ? { low: Math.min(ema9, ema15), high: Math.max(ema9, ema15) } : null,
       desc: `${tf} Dynamic EMA 15 Ribbon Pullback at $${ema15} (EMA9: $${ema9})`,
       pts: 16,
     });
@@ -681,6 +915,25 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       spot: cand.entry,
     });
 
+    const meta = buildConfluencesAndMeta({
+      tf,
+      dir: cand.dir,
+      entry: cand.entry,
+      sl,
+      zoneObj: cand.zoneObj,
+      zoneKindLabel: cand.kind,
+      choch,
+      liqSweep,
+      pa,
+      swings,
+      ema9,
+      ema15,
+      emaTrend,
+      emaCross,
+      status: 'FUTURE_SETUP',
+      nowIso,
+    });
+
     futureSetups.push({
       id: `SMC-${tf}-PENDING-${cand.dir}-${seenFuture.size}-${bucketTs}`,
       source: 'SMC_ENGINE',
@@ -700,7 +953,14 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       confidence_macro: pillars.macro,
       confidence_tech: pillars.tech,
       distance_pips: distPips,
-      indicators_json: indicatorsBase,
+      indicators_json: {
+        ...indicatorsBase,
+        entry_zone: meta.entryZone || null,
+        expires_at: meta.expiresAt,
+        invalidation_note: meta.invalidationNote,
+        confluences: meta.confluences,
+        tags: meta.tags,
+      },
       reason: `${cand.desc} ahead at $${cand.entry.toFixed(2)} (${distPips} pips ${cand.entry > spot ? 'above' : 'below'} spot); awaiting zone tap + ${tf} rejection`,
       opened_at: nowIso,
       updated_at: nowIso,
