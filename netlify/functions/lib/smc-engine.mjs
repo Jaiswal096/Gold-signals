@@ -1,12 +1,20 @@
 /**
  * Deterministic Quantitative SMC + Price Action + EMA 9/15 Signal Engine.
- * Zero Math.random(). Operates strictly on real OHLCV arrays (M5, M15, H1, H4).
+ * Zero Math.random(). Operates strictly on real OHLCV arrays (M1, M5, M15, M30, H1, H4).
  *
  * Classifies signals into:
  *   - LIVE: Spot within 0.35 * ATR(14) of valid OB/FVG/EMA9-15 confluence + directional confirmation
  *   - FUTURE_SETUP: Untested OB / FVG / Swing Liquidity zone 0.35 * ATR to 4.5 * ATR ahead of spot
- * Enforces hard minimum 1:2 RR (TP1 = 1:2.0, TP2 = 1:3.5, TP3 = 1:6.0).
+ * Uses structural Stop-Loss + Dynamic Uncapped Liquidity Targeting (1:2 floor -> 1:N targets).
  */
+
+import {
+  MIN_RR_FLOOR,
+  computeStructuralStopLoss,
+  collectTargetCandidates,
+  buildDynamicTakeProfits,
+  validateSignalTakeProfits,
+} from '../../../src/utils/dynamicRR.mjs';
 
 export function computeEMASeries(candles, period) {
   if (!Array.isArray(candles) || candles.length < period) return [];
@@ -359,22 +367,59 @@ function zoneDistance(spot, zone) {
   return Math.min(Math.abs(spot - zone.low), Math.abs(spot - zone.high));
 }
 
-function buildRiskLevels(entry, dir, atr, structuralInvalidation = null) {
-  const isLong = dir === 'LONG';
-  const baseDist = Math.max(atr * 1.5, 3.0);
-  let slDist = baseDist;
-  if (structuralInvalidation != null && Number.isFinite(structuralInvalidation)) {
-    const structDist = isLong ? entry - structuralInvalidation : structuralInvalidation - entry;
-    if (structDist >= atr * 0.9 && structDist <= atr * 2.5) {
-      slDist = Math.max(structDist + atr * 0.25, baseDist);
-    }
+function buildRiskLevels({ tf, entry, dir, atr, structuralInvalidation = null, candles = [], obs = null, fvgs = null }) {
+  const slRes = computeStructuralStopLoss({
+    direction: dir,
+    entry,
+    atr14: atr,
+    timeframe: tf,
+    invalidationPoint: structuralInvalidation,
+  });
+  if (!slRes.accepted) {
+    return { accepted: false, rejectionReason: slRes.rejectionReason };
   }
-  slDist = Number(slDist.toFixed(2));
-  const sl = Number((isLong ? entry - slDist : entry + slDist).toFixed(2));
-  const tp1 = Number((isLong ? entry + slDist * 2.0 : entry - slDist * 2.0).toFixed(2));
-  const tp2 = Number((isLong ? entry + slDist * 3.5 : entry - slDist * 3.5).toFixed(2));
-  const tp3 = Number((isLong ? entry + slDist * 6.0 : entry - slDist * 6.0).toFixed(2));
-  return { sl, tp1, tp2, tp3, rr: 2.0, rrTp2: 3.5, slDist };
+
+  const candidates = collectTargetCandidates({
+    direction: dir,
+    entry,
+    stopLoss: slRes.stopLoss,
+    candles,
+    obs,
+    fvgs,
+    atr14: atr,
+    timeframe: tf,
+    minRRFloor: MIN_RR_FLOOR,
+  });
+
+  const rrRes = buildDynamicTakeProfits(dir, entry, slRes.stopLoss, candidates, atr, MIN_RR_FLOOR);
+  if (!rrRes.accepted) {
+    return { accepted: false, rejectionReason: rrRes.rejectionReason };
+  }
+
+  const validated = validateSignalTakeProfits({
+    direction: dir,
+    entry,
+    stopLoss: slRes.stopLoss,
+    takeProfits: rrRes.takeProfits,
+  }, MIN_RR_FLOOR);
+  if (!validated.valid) {
+    return { accepted: false, rejectionReason: validated.reason };
+  }
+
+  return {
+    accepted: true,
+    sl: slRes.stopLoss,
+    slDist: slRes.riskDist,
+    minValidSlUsd: slRes.minValidSlUsd,
+    tp1: validated.takeProfits[0].price,
+    tp2: validated.takeProfits[1]?.price ?? null,
+    tp3: validated.takeProfits[2]?.price ?? null,
+    takeProfits: validated.takeProfits,
+    minRR: validated.minRR,
+    maxRR: validated.maxRR,
+    rr: validated.maxRR,
+    riskRewardDisplay: validated.riskRewardDisplay,
+  };
 }
 
 function computePillars({ direction, instPoints, macroSnapshot, ema9, ema15, ema50, rsi14, bb, spot }) {
@@ -580,18 +625,43 @@ export function toSignalItem(row) {
   const tp1 = row.tp1 != null ? Number(row.tp1) : null;
   const tp2 = row.tp2 != null ? Number(row.tp2) : null;
   const tp3 = row.tp3 != null ? Number(row.tp3) : null;
-  const calcRr = (price, fallback) =>
-    riskDist > 0 && price != null ? Number((Math.abs(price - entry) / riskDist).toFixed(1)) : fallback;
 
-  const takeProfits = Array.isArray(row.takeProfits) && row.takeProfits.length > 0
+  const rawTps = Array.isArray(row.takeProfits) && row.takeProfits.length > 0
     ? row.takeProfits
-    : [
-        tp1 != null ? { level: 1, price: tp1, rr: calcRr(tp1, 2.0), partialClosePct: 50 } : null,
-        tp2 != null ? { level: 2, price: tp2, rr: calcRr(tp2, 3.5), partialClosePct: 30 } : null,
-        tp3 != null ? { level: 3, price: tp3, rr: calcRr(tp3, 6.0), partialClosePct: 20 } : null,
-      ].filter(Boolean);
+    : (Array.isArray(ind.take_profits) && ind.take_profits.length > 0
+      ? ind.take_profits
+      : [
+          tp1 != null ? { level: 1, price: tp1, source: 'SWING_LIQUIDITY', label: 'TP1 Target' } : null,
+          tp2 != null ? { level: 2, price: tp2, source: 'SWING_LIQUIDITY', label: 'TP2 Target' } : null,
+          tp3 != null ? { level: 3, price: tp3, source: 'SWING_LIQUIDITY', label: 'TP3 Target' } : null,
+        ].filter(Boolean));
 
-  const rrVal = Number(row.rr_ratio ?? takeProfits[0]?.rr ?? 2.0);
+  const validatedTps = validateSignalTakeProfits({
+    direction,
+    entry,
+    stopLoss,
+    takeProfits: rawTps,
+  }, MIN_RR_FLOOR);
+
+  const takeProfits = validatedTps.valid
+    ? validatedTps.takeProfits
+    : rawTps
+        .filter((t) => Number.isFinite(Number(t?.price)))
+        .map((t, idx) => ({
+          level: t.level || idx + 1,
+          price: Number(Number(t.price).toFixed(2)),
+          rr: riskDist > 0 ? Number((Math.abs(Number(t.price) - entry) / riskDist).toFixed(2)) : 0,
+          distanceUsd: Number(Math.abs(Number(t.price) - entry).toFixed(2)),
+          source: t.source || 'SWING_LIQUIDITY',
+          label: t.label || `TP${idx + 1} Target`,
+          partialClosePct: t.partialClosePct ?? (idx === 0 ? 40 : idx === 1 ? 35 : 25),
+        }));
+
+  const minRR = validatedTps.valid ? validatedTps.minRR : (takeProfits[0]?.rr ?? 0);
+  const maxRR = validatedTps.valid ? validatedTps.maxRR : (takeProfits[takeProfits.length - 1]?.rr ?? 0);
+  const rrDisplay = validatedTps.valid
+    ? validatedTps.riskRewardDisplay
+    : (maxRR > 0 ? `1:${maxRR}` : '—');
   const confluences = row.confluences || ind.confluences || {
     smc: {
       structure: ind.choch ? `${direction === 'BUY' ? 'Bullish' : 'Bearish'} CHoCH` : `${direction === 'BUY' ? 'Bullish' : 'Bearish'} SMC Structure`,
@@ -626,7 +696,11 @@ export function toSignalItem(row) {
     ...(entryZone ? { entryZone } : {}),
     stopLoss,
     takeProfits,
-    riskReward: row.riskReward || `1:${rrVal.toFixed(1)}`,
+    minRR,
+    maxRR,
+    riskReward: rrDisplay,
+    riskRewardDisplay: rrDisplay,
+    _rrValid: validatedTps.valid,
     confidence: Number(row.confidence ?? 75),
     createdAt: row.createdAt || row.opened_at || new Date().toISOString(),
     ...((row.expiresAt || ind.expires_at) ? { expiresAt: row.expiresAt || ind.expires_at } : {}),
@@ -755,7 +829,19 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
     }
 
     const structInvalid = ob ? (isLong ? ob.low : ob.high) : (pa.dir === dir ? pa.invalidation : null);
-    const { sl, tp1, tp2, tp3, rr } = buildRiskLevels(spot, dir, atr14, structInvalid);
+    const rrSetup = buildRiskLevels({
+      tf,
+      entry: spot,
+      dir,
+      atr: atr14,
+      structuralInvalidation: structInvalid,
+      candles,
+      obs,
+      fvgs,
+    });
+    if (!rrSetup.accepted) continue;
+
+    const { sl, tp1, tp2, tp3, rr, takeProfits, minRR, maxRR, riskRewardDisplay } = rrSetup;
     const pillars = computePillars({ direction: dir, instPoints: instPts, macroSnapshot, ema9, ema15, ema50, rsi14, bb, spot });
 
     const strategy = (fvgDist <= atr14 * 0.35 && obDist <= atr14 * 0.35)
@@ -814,13 +900,17 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       indicators_json: {
         ...indicatorsBase,
         strategy_key: strategyKey,
+        take_profits: takeProfits,
+        min_rr: minRR,
+        max_rr: maxRR,
+        risk_reward_display: riskRewardDisplay,
         entry_zone: meta.entryZone || null,
         expires_at: meta.expiresAt,
         invalidation_note: meta.invalidationNote,
         confluences: meta.confluences,
         tags: meta.tags,
       },
-      reason: `${factors.join(' + ')} | ATR(14): ${atr14} | RSI(14): ${rsi14} | 1:2 Min RR Verified`,
+      reason: `${factors.join(' + ')} | ATR(14): ${atr14} | RSI(14): ${rsi14} | Dynamic R:R ${riskRewardDisplay}`,
       opened_at: nowIso,
       updated_at: nowIso,
     });
@@ -929,7 +1019,19 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
     seenFuture.add(key);
 
     const distPips = Number((absDist * 10).toFixed(1));
-    const { sl, tp1, tp2, tp3, rr } = buildRiskLevels(cand.entry, cand.dir, atr14, cand.invalidation);
+    const rrSetup = buildRiskLevels({
+      tf,
+      entry: cand.entry,
+      dir: cand.dir,
+      atr: atr14,
+      structuralInvalidation: cand.invalidation,
+      candles,
+      obs,
+      fvgs,
+    });
+    if (!rrSetup.accepted) continue;
+
+    const { sl, tp1, tp2, tp3, rr, takeProfits, minRR, maxRR, riskRewardDisplay } = rrSetup;
     const pillars = computePillars({
       direction: cand.dir,
       instPoints: cand.pts,
@@ -985,13 +1087,17 @@ export function analyzeTimeframe(tf, candles, spotInput, macroSnapshot = null, n
       indicators_json: {
         ...indicatorsBase,
         strategy_key: futureStrategyKey,
+        take_profits: takeProfits,
+        min_rr: minRR,
+        max_rr: maxRR,
+        risk_reward_display: riskRewardDisplay,
         entry_zone: meta.entryZone || null,
         expires_at: meta.expiresAt,
         invalidation_note: meta.invalidationNote,
         confluences: meta.confluences,
         tags: meta.tags,
       },
-      reason: `${cand.desc} ahead at $${cand.entry.toFixed(2)} (${distPips} pips ${cand.entry > spot ? 'above' : 'below'} spot); awaiting zone tap + ${tf} rejection`,
+      reason: `${cand.desc} ahead at $${cand.entry.toFixed(2)} (${distPips} pips ${cand.entry > spot ? 'above' : 'below'} spot); Dynamic R:R ${riskRewardDisplay}`,
       opened_at: nowIso,
       updated_at: nowIso,
     });

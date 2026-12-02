@@ -6,7 +6,7 @@ if (!fs.existsSync(dist)) {
   fs.mkdirSync(dist, { recursive: true });
 }
 
-const files = ['index.html', 'style.css', 'app.js', 'README.md', 'src/utils/timezone.js'];
+const files = ['index.html', 'style.css', 'app.js', 'README.md', 'src/utils/timezone.js', 'src/utils/dynamicRR.mjs'];
 for (const file of files) {
   if (fs.existsSync(file)) {
     const dest = path.join(dist, file);

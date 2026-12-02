@@ -31,10 +31,14 @@ function formatSignalForClient(row) {
     strategy: row.strategy,
     entry_price: item.entry,
     stop_loss: item.stopLoss,
-    tp1: item.takeProfits[0]?.price ?? Number(row.tp1),
+    tp1: item.takeProfits[0]?.price ?? (row.tp1 != null ? Number(row.tp1) : null),
     tp2: item.takeProfits[1]?.price ?? (row.tp2 != null ? Number(row.tp2) : null),
     tp3: item.takeProfits[2]?.price ?? (row.tp3 != null ? Number(row.tp3) : null),
-    rr_ratio: row.rr_ratio != null ? Number(row.rr_ratio) : 2.0,
+    rr_ratio: item.maxRR || (row.rr_ratio != null ? Number(row.rr_ratio) : 0),
+    minRR: item.minRR,
+    maxRR: item.maxRR,
+    riskRewardDisplay: item.riskRewardDisplay,
+    _rrValid: item._rrValid,
     confidence_inst: row.confidence_inst != null ? Number(row.confidence_inst) : null,
     confidence_macro: row.confidence_macro != null ? Number(row.confidence_macro) : null,
     confidence_tech: row.confidence_tech != null ? Number(row.confidence_tech) : null,
@@ -71,10 +75,11 @@ export default async (req) => {
       if (dbRes.ok && Array.isArray(dbRes.data) && dbRes.data.length > 0) {
         const futureDb = dbRes.data.filter((r) => r.status === 'FUTURE_SETUP');
         const hasRequestedTf = dbRes.data.some((r) => r.timeframe === tf);
+        const hasDynamicTargets = dbRes.data.some((r) => Array.isArray(r.indicators_json?.take_profits) && r.indicators_json.take_profits.length > 0);
         const newestMs = futureDb.length > 0
           ? Math.max(...futureDb.map((r) => new Date(r.updated_at || r.opened_at).getTime()))
           : 0;
-        if (hasRequestedTf && newestMs > 0 && Date.now() - newestMs < STALE_MS) {
+        if (hasRequestedTf && hasDynamicTargets && newestMs > 0 && Date.now() - newestMs < STALE_MS) {
           liveRows = dbRes.data.filter((r) => r.status === 'LIVE');
           futureRows = futureDb;
         }
@@ -104,29 +109,37 @@ export default async (req) => {
       summaries[tf] = tfAnalysis.summary;
     }
 
-    const liveFormatted = liveRows
+    let filteredSub2R = 0;
+    const filterAndSort = (rows, sortFn) => rows
       .map((r) => {
         const f = formatSignalForClient(r);
         f.distance_pips = Number((Math.abs(f.entry_price - primaryBundle.spot) * 10).toFixed(1));
         return f;
       })
-      .sort((a, b) => {
-        if (a.timeframe === tf && b.timeframe !== tf) return -1;
-        if (b.timeframe === tf && a.timeframe !== tf) return 1;
-        return (b.confidence || 0) - (a.confidence || 0);
-      });
+      .filter((f) => {
+        if (!f._rrValid) {
+          filteredSub2R += 1;
+          return false;
+        }
+        return true;
+      })
+      .sort(sortFn);
 
-    const futureFormatted = futureRows
-      .map((r) => {
-        const f = formatSignalForClient(r);
-        f.distance_pips = Number((Math.abs(f.entry_price - primaryBundle.spot) * 10).toFixed(1));
-        return f;
-      })
-      .sort((a, b) => {
-        if (a.timeframe === tf && b.timeframe !== tf) return -1;
-        if (b.timeframe === tf && a.timeframe !== tf) return 1;
-        return a.distance_pips - b.distance_pips;
-      });
+    const liveFormatted = filterAndSort(liveRows, (a, b) => {
+      if (a.timeframe === tf && b.timeframe !== tf) return -1;
+      if (b.timeframe === tf && a.timeframe !== tf) return 1;
+      return (b.confidence || 0) - (a.confidence || 0);
+    });
+
+    const futureFormatted = filterAndSort(futureRows, (a, b) => {
+      if (a.timeframe === tf && b.timeframe !== tf) return -1;
+      if (b.timeframe === tf && a.timeframe !== tf) return 1;
+      return a.distance_pips - b.distance_pips;
+    });
+
+    if (filteredSub2R > 0) {
+      console.debug(`[signals-live] Filtered ${filteredSub2R} sub-2R signal(s) cleanly.`);
+    }
 
     const activeSummary = summaries[tf] || summaries.M5 || summaries.M15 || Object.values(summaries)[0] || {};
 

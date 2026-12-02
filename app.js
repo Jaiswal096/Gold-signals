@@ -909,6 +909,69 @@ document.addEventListener('DOMContentLoaded', () => {
   /**
    * Normalizes any raw signal payload into the canonical SignalItem shape.
    */
+  function validateSignalRRClient(signal, minRRFloor = 2.0) {
+    if (window.GoldUsdDynamicRR && typeof window.GoldUsdDynamicRR.validateSignalTakeProfits === 'function') {
+      return window.GoldUsdDynamicRR.validateSignalTakeProfits(signal, minRRFloor);
+    }
+    if (!signal || typeof signal !== 'object') return { valid: false, reason: 'Invalid signal' };
+    const dir = String(signal.direction || '').toUpperCase();
+    const isBuy = dir === 'BUY' || dir === 'LONG';
+    const entry = Number(signal.entry ?? signal.entry_price ?? 0);
+    const stopLoss = Number(signal.stopLoss ?? signal.stop_loss ?? 0);
+    const riskDist = Math.abs(entry - stopLoss);
+    if (!Number.isFinite(entry) || !Number.isFinite(stopLoss) || entry <= 0 || riskDist <= 0) {
+      return { valid: false, reason: 'Invalid price or risk distance' };
+    }
+    if ((isBuy && stopLoss >= entry) || (!isBuy && stopLoss <= entry)) {
+      return { valid: false, reason: 'Stop loss violates direction' };
+    }
+    const rawTps = Array.isArray(signal.takeProfits) && signal.takeProfits.length > 0
+      ? signal.takeProfits
+      : [
+          signal.tp1 != null ? { level: 1, price: Number(signal.tp1), source: 'SWING_LIQUIDITY', label: 'TP1 Target' } : null,
+          signal.tp2 != null ? { level: 2, price: Number(signal.tp2), source: 'SWING_LIQUIDITY', label: 'TP2 Target' } : null,
+          signal.tp3 != null ? { level: 3, price: Number(signal.tp3), source: 'SWING_LIQUIDITY', label: 'TP3 Target' } : null,
+        ].filter(Boolean);
+
+    const qualified = rawTps
+      .map((tp) => {
+        const price = Number(tp?.price);
+        if (!Number.isFinite(price) || price <= 0) return null;
+        const dist = isBuy ? (price - entry) : (entry - price);
+        if (dist <= 0) return null;
+        const rr = Number((dist / riskDist).toFixed(2));
+        if (rr < minRRFloor) return null;
+        return {
+          price: Number(price.toFixed(2)),
+          rr,
+          distanceUsd: Number(dist.toFixed(2)),
+          source: tp.source || 'SWING_LIQUIDITY',
+          label: tp.label || 'Structural Target',
+          partialClosePct: tp.partialClosePct,
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.rr - b.rr);
+
+    const progressive = [];
+    for (const tp of qualified) {
+      const prev = progressive[progressive.length - 1];
+      if (!prev || tp.rr > prev.rr) progressive.push(tp);
+    }
+    if (progressive.length === 0) return { valid: false, reason: 'No target clears minimum R:R floor' };
+
+    const splits = progressive.length === 1 ? [100] : progressive.length === 2 ? [50, 50] : [40, 35, 25];
+    const takeProfits = progressive.slice(0, 3).map((tp, idx) => ({
+      ...tp,
+      level: idx + 1,
+      partialClosePct: tp.partialClosePct ?? splits[idx],
+    }));
+    const minRR = takeProfits[0].rr;
+    const maxRR = takeProfits[takeProfits.length - 1].rr;
+    const riskRewardDisplay = (takeProfits.length === 1 || minRR === maxRR) ? `1:${maxRR}` : `1:${minRR} – 1:${maxRR}`;
+    return { valid: true, minRR, maxRR, riskRewardDisplay, takeProfits };
+  }
+
   function normalizeSignalItem(raw) {
     if (!raw || typeof raw !== 'object') return null;
 
@@ -935,33 +998,30 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const entry = Number(raw.entry ?? raw.entry_price ?? 0);
     const stopLoss = Number(raw.stopLoss ?? raw.stop_loss ?? 0);
-    const riskDist = Math.abs(entry - stopLoss);
     const ind = raw.indicators_json || raw.indicators || {};
 
-    const calcRr = (price, fallback) =>
-      riskDist > 0 && price != null ? Number((Math.abs(price - entry) / riskDist).toFixed(1)) : fallback;
-
-    let takeProfits;
+    let rawTakeProfits;
     if (Array.isArray(raw.takeProfits) && raw.takeProfits.length > 0) {
-      takeProfits = raw.takeProfits.map((tp, idx) => ({
-        level: tp.level || idx + 1,
-        price: Number(tp.price),
-        rr: Number(tp.rr ?? calcRr(tp.price, idx === 0 ? 2.0 : idx === 1 ? 3.5 : 6.0)),
-        ...(tp.partialClosePct != null ? { partialClosePct: Number(tp.partialClosePct) } : {}),
-      }));
+      rawTakeProfits = raw.takeProfits;
+    } else if (Array.isArray(ind.take_profits) && ind.take_profits.length > 0) {
+      rawTakeProfits = ind.take_profits;
     } else {
-      const tp1 = raw.tp1 != null ? Number(raw.tp1) : null;
-      const tp2 = raw.tp2 != null ? Number(raw.tp2) : null;
-      const tp3 = raw.tp3 != null ? Number(raw.tp3) : null;
-      takeProfits = [
-        tp1 != null ? { level: 1, price: tp1, rr: calcRr(tp1, 2.0), partialClosePct: 50 } : null,
-        tp2 != null ? { level: 2, price: tp2, rr: calcRr(tp2, 3.5), partialClosePct: 30 } : null,
-        tp3 != null ? { level: 3, price: tp3, rr: calcRr(tp3, 6.0), partialClosePct: 20 } : null,
+      rawTakeProfits = [
+        raw.tp1 != null ? { level: 1, price: Number(raw.tp1), source: 'SWING_LIQUIDITY', label: 'TP1 Target' } : null,
+        raw.tp2 != null ? { level: 2, price: Number(raw.tp2), source: 'SWING_LIQUIDITY', label: 'TP2 Target' } : null,
+        raw.tp3 != null ? { level: 3, price: Number(raw.tp3), source: 'SWING_LIQUIDITY', label: 'TP3 Target' } : null,
       ].filter(Boolean);
     }
 
-    const rrNumeric = Number(raw.rr_ratio ?? takeProfits[0]?.rr ?? 2.0);
-    const riskReward = raw.riskReward || `1:${rrNumeric.toFixed(1)}`;
+    const rrCheck = validateSignalRRClient({
+      direction,
+      entry,
+      stopLoss,
+      takeProfits: rawTakeProfits,
+    });
+    if (!rrCheck.valid) return null;
+
+    const { takeProfits, minRR, maxRR, riskRewardDisplay } = rrCheck;
 
     let entryZone;
     const rawZone = raw.entryZone || ind.entry_zone;
@@ -1017,7 +1077,10 @@ document.addEventListener('DOMContentLoaded', () => {
       ...(entryZone ? { entryZone } : {}),
       stopLoss,
       takeProfits,
-      riskReward,
+      minRR,
+      maxRR,
+      riskReward: riskRewardDisplay,
+      riskRewardDisplay,
       confidence: Number(raw.confidence ?? 75),
       createdAt: raw.createdAt || raw.opened_at || new Date().toISOString(),
       ...(expiresAt ? { expiresAt } : {}),
@@ -1055,11 +1118,10 @@ document.addEventListener('DOMContentLoaded', () => {
         entryZone: [Number((baseSpot - 3.2).toFixed(2)), Number((baseSpot + 0.4).toFixed(2))],
         stopLoss: Number((baseSpot - 6.5).toFixed(2)),
         takeProfits: [
-          { level: 1, price: Number((baseSpot + 13.0).toFixed(2)), rr: 2.0, partialClosePct: 50 },
-          { level: 2, price: Number((baseSpot + 22.75).toFixed(2)), rr: 3.5, partialClosePct: 30 },
-          { level: 3, price: Number((baseSpot + 39.0).toFixed(2)), rr: 6.0, partialClosePct: 20 },
+          { level: 1, price: Number((baseSpot + 15.6).toFixed(2)), source: 'SESSION_EXTREME', label: 'London High', partialClosePct: 40 },
+          { level: 2, price: Number((baseSpot + 26.65).toFixed(2)), source: 'OPPOSING_OB', label: 'M15 Supply OB', partialClosePct: 35 },
+          { level: 3, price: Number((baseSpot + 44.2).toFixed(2)), source: 'EQH_EQL', label: 'EQH Liquidity', partialClosePct: 25 },
         ],
-        riskReward: '1:2.0',
         confidence: 88,
         confidence_inst: 90,
         confidence_macro: 84,
@@ -1100,11 +1162,10 @@ document.addEventListener('DOMContentLoaded', () => {
         entryZone: [Number((baseSpot + 1.8).toFixed(2)), Number((baseSpot + 4.9).toFixed(2))],
         stopLoss: Number((baseSpot + 9.4).toFixed(2)),
         takeProfits: [
-          { level: 1, price: Number((baseSpot - 11.6).toFixed(2)), rr: 2.0, partialClosePct: 50 },
-          { level: 2, price: Number((baseSpot - 22.1).toFixed(2)), rr: 3.5, partialClosePct: 30 },
-          { level: 3, price: Number((baseSpot - 39.6).toFixed(2)), rr: 6.0, partialClosePct: 20 },
+          { level: 1, price: Number((baseSpot - 15.8).toFixed(2)), source: 'SESSION_EXTREME', label: 'Asia Low', partialClosePct: 40 },
+          { level: 2, price: Number((baseSpot - 24.9).toFixed(2)), source: 'OPPOSING_FVG', label: 'Bullish FVG', partialClosePct: 35 },
+          { level: 3, price: Number((baseSpot - 35.4).toFixed(2)), source: 'SESSION_EXTREME', label: 'PDL Liquidity', partialClosePct: 25 },
         ],
-        riskReward: '1:2.0',
         confidence: 82,
         confidence_inst: 84,
         confidence_macro: 78,
@@ -1146,11 +1207,10 @@ document.addEventListener('DOMContentLoaded', () => {
         entryZone: [Number((baseSpot - 11.0).toFixed(2)), Number((baseSpot - 8.5).toFixed(2))],
         stopLoss: Number((baseSpot - 15.0).toFixed(2)),
         takeProfits: [
-          { level: 1, price: Number((baseSpot + 4.5).toFixed(2)), rr: 2.0, partialClosePct: 50 },
-          { level: 2, price: Number((baseSpot + 14.25).toFixed(2)), rr: 3.5, partialClosePct: 30 },
-          { level: 3, price: Number((baseSpot + 30.5).toFixed(2)), rr: 6.0, partialClosePct: 20 },
+          { level: 1, price: Number((baseSpot + 11.65).toFixed(2)), source: 'SWING_LIQUIDITY', label: 'Major Swing High', partialClosePct: 40 },
+          { level: 2, price: Number((baseSpot + 27.9).toFixed(2)), source: 'MEASURED_EXTENSION', label: '2.618 Ext', partialClosePct: 35 },
+          { level: 3, price: Number((baseSpot + 44.8).toFixed(2)), source: 'SESSION_EXTREME', label: 'Weekly High', partialClosePct: 25 },
         ],
-        riskReward: '1:2.0',
         confidence: 79,
         confidence_inst: 82,
         confidence_macro: 76,
@@ -1191,11 +1251,10 @@ document.addEventListener('DOMContentLoaded', () => {
         entryZone: [Number((baseSpot + 9.8).toFixed(2)), Number((baseSpot + 12.6).toFixed(2))],
         stopLoss: Number((baseSpot + 18.2).toFixed(2)),
         takeProfits: [
-          { level: 1, price: Number((baseSpot - 2.8).toFixed(2)), rr: 2.0, partialClosePct: 50 },
-          { level: 2, price: Number((baseSpot - 13.3).toFixed(2)), rr: 3.5, partialClosePct: 30 },
-          { level: 3, price: Number((baseSpot - 30.8).toFixed(2)), rr: 6.0, partialClosePct: 20 },
+          { level: 1, price: Number((baseSpot - 4.2).toFixed(2)), source: 'SESSION_EXTREME', label: 'London Low', partialClosePct: 40 },
+          { level: 2, price: Number((baseSpot - 12.6).toFixed(2)), source: 'OPPOSING_OB', label: 'H1 Demand OB', partialClosePct: 35 },
+          { level: 3, price: Number((baseSpot - 21.7).toFixed(2)), source: 'EQH_EQL', label: 'EQL Liquidity', partialClosePct: 25 },
         ],
-        riskReward: '1:2.0',
         confidence: 76,
         confidence_inst: 79,
         confidence_macro: 74,
@@ -1224,7 +1283,7 @@ document.addEventListener('DOMContentLoaded', () => {
         tags: ['SMC', 'FVG', 'EMA 9<15'],
         indicators: { ema9: Number((baseSpot + 0.8).toFixed(2)), ema15: Number((baseSpot + 2.1).toFixed(2)), rsi14: 61.5, atr14: 4.6 },
       }),
-    ];
+    ].filter(Boolean);
   }
 
   function updateFeedHealthUI() {
@@ -1455,8 +1514,14 @@ document.addEventListener('DOMContentLoaded', () => {
     state.consecutiveSignalErrors = 0;
     state.lastSignalsSyncAt = Date.now();
     state.lastSignalsError = null;
-    state.liveSignals = data.live_signals.map(normalizeSignalItem).filter(Boolean);
-    state.futureSetups = data.future_setups.map(normalizeSignalItem).filter(Boolean);
+    const normalizedLive = data.live_signals.map(normalizeSignalItem).filter(Boolean);
+    const normalizedFuture = data.future_setups.map(normalizeSignalItem).filter(Boolean);
+    const droppedSub2R = (data.live_signals.length - normalizedLive.length) + (data.future_setups.length - normalizedFuture.length);
+    if (droppedSub2R > 0) {
+      console.debug(`[Gold USD] Filtered ${droppedSub2R} sub-2R signal(s) cleanly before render.`);
+    }
+    state.liveSignals = normalizedLive;
+    state.futureSetups = normalizedFuture;
     state.allSignals = [...state.liveSignals, ...state.futureSetups];
     state.indicators = data.indicators || null;
     state.smcAnalysis = data.smc_analysis || null;
@@ -1575,6 +1640,38 @@ document.addEventListener('DOMContentLoaded', () => {
     return items;
   }
 
+  function buildDynamicRrDetailHtml(sig) {
+    if (!sig || !Array.isArray(sig.takeProfits) || sig.takeProfits.length === 0) return '';
+    const maxRr = Number(sig.maxRR || sig.takeProfits[sig.takeProfits.length - 1]?.rr || 2);
+    const slWeight = 1;
+    // Logarithmic/clamped flex weight prevents high 1:N bars (e.g. 1:10+) from squishing SL segment to 0px
+    const rewardWeight = Math.min(6.5, Math.max(1.8, Math.log1p(maxRr) * 1.85));
+
+    const tpRows = sig.takeProfits.map((tp) => `
+      <div class="sig-tp-row">
+        <span class="sig-tp-lvl">TP${tp.level}</span>
+        <span class="sig-tp-price">${formatPrice(tp.price)}</span>
+        <span class="sig-tp-mult">+${Number(tp.rr).toFixed(2)}R</span>
+        <span class="sig-tp-reason" title="${escapeHtml(tp.label || tp.source || '')}">${escapeHtml(tp.label || tp.source || 'Structural Pool')}</span>
+        <span class="sig-tp-split">${tp.partialClosePct ?? 35}%</span>
+      </div>
+    `).join('');
+
+    return `
+      <div class="sig-rr-bar-wrap">
+        <div class="sig-rr-bar-head">
+          <span>Risk (1R)</span>
+          <span class="font-mono text-gold">Reward Expansion (${escapeHtml(sig.riskRewardDisplay || sig.riskReward)})</span>
+        </div>
+        <div class="sig-rr-bar" aria-label="Proportional Risk to Reward Bar">
+          <div class="sig-rr-bar-risk" style="flex:${slWeight} 1 0;"></div>
+          <div class="sig-rr-bar-reward" style="flex:${rewardWeight.toFixed(2)} 1 0;"></div>
+        </div>
+      </div>
+      <div class="sig-tp-ladder">${tpRows}</div>
+    `;
+  }
+
   function updateHeroSignalUI() {
     const els = {
       badge: document.getElementById('hero-signal-badge'),
@@ -1587,13 +1684,17 @@ document.addEventListener('DOMContentLoaded', () => {
       sl: document.getElementById('sig-sl'),
       slPips: document.getElementById('sig-sl-pips'),
       tp1: document.getElementById('sig-tp1'),
+      tp1Lbl: document.getElementById('sig-tp1-lbl'),
       tp1Pips: document.getElementById('sig-tp1-pips'),
       tp2: document.getElementById('sig-tp2'),
+      tp2Lbl: document.getElementById('sig-tp2-lbl'),
       tp2Pips: document.getElementById('sig-tp2-pips'),
       tp3: document.getElementById('sig-tp3'),
+      tp3Lbl: document.getElementById('sig-tp3-lbl'),
       tp3Pips: document.getElementById('sig-tp3-pips'),
       rr: document.getElementById('sig-rr'),
       rrSub: document.getElementById('sig-rr-sub'),
+      rrBarPanel: document.getElementById('hero-dynamic-rr-bar'),
       reason: document.getElementById('hero-reason'),
       score: document.getElementById('gauge-score-num'),
       gauge: document.getElementById('gauge-circle'),
@@ -1621,14 +1722,18 @@ document.addEventListener('DOMContentLoaded', () => {
       if (els.entry) els.entry.textContent = '—';
       if (els.sl) els.sl.textContent = '—';
       if (els.slPips) els.slPips.textContent = '— Pips';
+      if (els.tp1Lbl) els.tp1Lbl.textContent = 'TP1 Target';
+      if (els.tp2Lbl) els.tp2Lbl.textContent = 'TP2 Target';
+      if (els.tp3Lbl) els.tp3Lbl.textContent = 'TP3 Target';
       if (els.tp1) els.tp1.textContent = '—';
-      if (els.tp1Pips) els.tp1Pips.textContent = 'Min 1:2 RR';
+      if (els.tp1Pips) els.tp1Pips.textContent = 'Dynamic Structural Pool';
       if (els.tp2) els.tp2.textContent = '—';
-      if (els.tp2Pips) els.tp2Pips.textContent = '1:3.5 Runner';
+      if (els.tp2Pips) els.tp2Pips.textContent = 'Expansion Pool';
       if (els.tp3) els.tp3.textContent = '—';
-      if (els.tp3Pips) els.tp3Pips.textContent = '1:6 Max HTF';
+      if (els.tp3Pips) els.tp3Pips.textContent = 'HTF Liquidity Pool';
       if (els.rr) els.rr.textContent = '—';
       if (els.rrSub) els.rrSub.textContent = 'Awaiting Zone Tap';
+      if (els.rrBarPanel) els.rrBarPanel.innerHTML = '';
 
       const nextF = state.futureSetups[0];
       if (els.reason) {
@@ -1677,17 +1782,22 @@ document.addEventListener('DOMContentLoaded', () => {
     if (els.tp2) els.tp2.textContent = formatPrice(tp2Obj?.price);
     if (els.tp3) els.tp3.textContent = formatPrice(tp3Obj?.price);
 
+    if (els.tp1Lbl) els.tp1Lbl.textContent = tp1Obj ? `TP1 (+${tp1Obj.rr}R)` : 'TP1 Target';
+    if (els.tp2Lbl) els.tp2Lbl.textContent = tp2Obj ? `TP2 (+${tp2Obj.rr}R)` : 'TP2 Target';
+    if (els.tp3Lbl) els.tp3Lbl.textContent = tp3Obj ? `TP3 (+${tp3Obj.rr}R)` : 'TP3 Target';
+
     const slPips = Math.round(Math.abs(sig.entry - sig.stopLoss) * 10);
     const tp1Pips = tp1Obj ? Math.round(Math.abs(tp1Obj.price - sig.entry) * 10) : null;
     const tp2Pips = tp2Obj ? Math.round(Math.abs(tp2Obj.price - sig.entry) * 10) : null;
     const tp3Pips = tp3Obj ? Math.round(Math.abs(tp3Obj.price - sig.entry) * 10) : null;
 
     if (els.slPips) els.slPips.textContent = `-${slPips} Pips`;
-    if (els.tp1Pips) els.tp1Pips.textContent = tp1Pips != null ? `+${tp1Pips} Pips (Close ${tp1Obj.partialClosePct ?? 50}%)` : '—';
-    if (els.tp2Pips) els.tp2Pips.textContent = tp2Pips != null ? `+${tp2Pips} Pips (1:${tp2Obj.rr})` : '—';
-    if (els.tp3Pips) els.tp3Pips.textContent = tp3Pips != null ? `+${tp3Pips} Pips (1:${tp3Obj.rr})` : '—';
-    if (els.rr) els.rr.textContent = sig.riskReward || '1 : 2.0';
-    if (els.rrSub) els.rrSub.textContent = `ATR(${sig.indicators?.atr14 ?? '14'}) Verified`;
+    if (els.tp1Pips) els.tp1Pips.textContent = tp1Pips != null ? `+${tp1Pips}p • ${tp1Obj.partialClosePct ?? 40}% (${tp1Obj.label || 'Pool'})` : '—';
+    if (els.tp2Pips) els.tp2Pips.textContent = tp2Pips != null ? `+${tp2Pips}p • ${tp2Obj.partialClosePct ?? 35}% (${tp2Obj.label || 'Pool'})` : '—';
+    if (els.tp3Pips) els.tp3Pips.textContent = tp3Pips != null ? `+${tp3Pips}p • ${tp3Obj.partialClosePct ?? 25}% (${tp3Obj.label || 'Pool'})` : '—';
+    if (els.rr) els.rr.textContent = sig.riskRewardDisplay || sig.riskReward || '—';
+    if (els.rrSub) els.rrSub.textContent = `ATR(${sig.indicators?.atr14 ?? '14'}) • Max 1:${sig.maxRR ?? sig.takeProfits?.[sig.takeProfits.length - 1]?.rr ?? '—'}`;
+    if (els.rrBarPanel) els.rrBarPanel.innerHTML = buildDynamicRrDetailHtml(sig);
     if (els.reason) els.reason.textContent = `${sig.confluences?.smc?.zone || ''} • ${sig.confluences?.priceAction?.pattern || ''} • ${sig.confluences?.ema?.note || ''}`;
 
     const conf = Number(sig.confidence || 0);
@@ -1731,9 +1841,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const tpCells = (sig.takeProfits || []).slice(0, 3).map((tp) => {
       const colorStyle = tp.level === 1 ? 'var(--emerald)' : tp.level === 2 ? 'var(--gold-primary)' : 'var(--gold-bright)';
-      const sub = tp.partialClosePct ? `Close ${tp.partialClosePct}% • 1:${tp.rr}` : `1:${tp.rr}`;
+      const sub = `${tp.partialClosePct ?? 35}% • +${tp.rr}R`;
       return `
-        <div class="sig-level-cell">
+        <div class="sig-level-cell" title="${escapeHtml(tp.label || tp.source || '')}">
           <span class="sig-level-label">TP${tp.level}</span>
           <span class="sig-level-val tabular-nums" style="color:${colorStyle};">${formatPrice(tp.price)}</span>
           <span class="sig-zone-sub">${escapeHtml(sub)}</span>
@@ -1751,6 +1861,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const tagsHtml = (sig.tags || []).map((t) => `<span class="sig-tag-pill">${escapeHtml(t)}</span>`).join('');
     const pb = getPlaybookById(sig.strategyKey);
     const pbChipHtml = `<button type="button" class="sig-playbook-btn" data-open-playbook="${escapeHtml(pb.id)}" data-pb-tf="${escapeHtml(sig.timeframe)}" title="Open ${escapeHtml(pb.name)} Playbook">${escapeHtml(pb.shortName)} ↗</button>`;
+    const rrLabel = sig.riskRewardDisplay || sig.riskReward || '—';
+    const maxRrVal = Number(sig.maxRR || sig.takeProfits?.[sig.takeProfits.length - 1]?.rr || 0);
+    const highRrCls = maxRrVal >= 4.0 ? ' sig-rr--high' : '';
+    const detailDrawerRrHtml = buildDynamicRrDetailHtml(sig);
 
     return {
       className: `sig-item sig-rect-card ${dirClass} ${statusBorderClass}${isActive ? ' sig-active' : ''}`,
@@ -1763,7 +1877,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <button type="button" class="sig-tf-chip" data-switch-tf="${escapeHtml(sig.timeframe)}" title="Sync terminal to ${escapeHtml(sig.timeframe)}">${escapeHtml(sig.timeframe)}</button>
           </div>
           <div class="sig-header-right">
-            <span class="sig-rr">${escapeHtml(sig.riskReward)}</span>
+            <span class="sig-rr${highRrCls}" title="Dynamic Structural R:R Range">${escapeHtml(rrLabel)} R:R</span>
             <span class="sig-conf-badge ${confClass}">${sig.confidence}%</span>
           </div>
         </div>
@@ -1817,9 +1931,10 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
 
         <div class="sig-expand-btn" onclick="toggleSigExpand(this)">
-          <i data-lucide="chevron-down"></i> 3-Pillar Confidence Breakdown
+          <i data-lucide="chevron-down"></i> Dynamic TP Ladder, R:R Bar &amp; Confidence
         </div>
         <div class="sig-expanded-detail" style="display:none;">
+          ${detailDrawerRrHtml}
           <div class="sig-pillar-row">
             <span class="sig-pillar-label"><span class="conf-seg-dot inst"></span> Institutional (×50%)</span>
             <span class="sig-pillar-val text-purple">${inst}%</span>

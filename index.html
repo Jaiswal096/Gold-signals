@@ -20,6 +20,10 @@
   <link rel="stylesheet" href="./style.css" />
   <!-- Synchronous DST-safe timezone resolver (must run before TradingView embed for zero double-reload) -->
   <script src="./src/utils/timezone.js"></script>
+  <script type="module">
+    import * as dynamicRR from './src/utils/dynamicRR.mjs';
+    window.GoldUsdDynamicRR = dynamicRR;
+  </script>
   <!-- Deferred scripts: zero render blocking for ultra-fast first paint -->
   <script defer src="https://unpkg.com/lucide@latest"></script>
   <script defer
@@ -534,31 +538,33 @@
                 <span class="stat-sub">Spot: <span id="sig-current-live">—</span></span>
               </div>
               <div class="stat-group">
-                <span class="stat-label">Stop Loss (ATR×1.5)</span>
+                <span class="stat-label">Structural Stop Loss</span>
                 <span class="stat-value text-ruby font-mono" id="sig-sl">—</span>
                 <span class="stat-sub" id="sig-sl-pips">— Pips</span>
               </div>
               <div class="stat-group">
-                <span class="stat-label">TP1 (1:2 RR)</span>
+                <span class="stat-label" id="sig-tp1-lbl">TP1 Target</span>
                 <span class="stat-value text-emerald font-mono" id="sig-tp1">—</span>
-                <span class="stat-sub" id="sig-tp1-pips">+— Pips (Close 50%)</span>
+                <span class="stat-sub" id="sig-tp1-pips">—</span>
               </div>
               <div class="stat-group">
-                <span class="stat-label">TP2 (1:3.5 HTF Liq)</span>
+                <span class="stat-label" id="sig-tp2-lbl">TP2 Target</span>
                 <span class="stat-value text-gold font-mono" id="sig-tp2">—</span>
-                <span class="stat-sub" id="sig-tp2-pips">+— Pips (Runner)</span>
+                <span class="stat-sub" id="sig-tp2-pips">—</span>
               </div>
               <div class="stat-group">
-                <span class="stat-label">TP3 (1:6 Major Pool)</span>
+                <span class="stat-label" id="sig-tp3-lbl">TP3 Target</span>
                 <span class="stat-value font-mono" id="sig-tp3" style="color:var(--gold-bright);">—</span>
-                <span class="stat-sub" id="sig-tp3-pips">+— Pips (Max HTF)</span>
+                <span class="stat-sub" id="sig-tp3-pips">—</span>
               </div>
               <div class="stat-group">
                 <span class="stat-label">R:R Ratio</span>
                 <span class="stat-value text-gold font-mono" id="sig-rr">—</span>
-                <span class="stat-sub" id="sig-rr-sub">1:2 Min RR Enforced</span>
+                <span class="stat-sub" id="sig-rr-sub">Uncapped Structural R:R</span>
               </div>
             </div>
+
+            <div class="hero-dynamic-rr-panel" id="hero-dynamic-rr-bar"></div>
 
             <div class="confidence-box">
               <div class="gauge-ring-container">
