@@ -82,6 +82,8 @@ document.addEventListener('DOMContentLoaded', () => {
     indicators: null,
     smcAnalysis: null,
     ohlcHistory: [],
+    coreLiveSignals: [],
+    coreFutureSetups: [],
     liveSignals: [],
     futureSetups: [],
     allSignals: [],
@@ -91,9 +93,12 @@ document.addEventListener('DOMContentLoaded', () => {
     lastSignalsError: null,
     consecutiveSignalErrors: 0,
     feedDirFilter: 'ALL', // 'ALL' | 'BUY' | 'SELL'
+    feedBotFilter: 'ALL', // 'ALL' | 'CORE' | 'SWEEP' | 'A_PLUS'
     feedActiveOnly: false,
     feedShowAllTfs: false,
     demoMode: false,
+    institutionalContext: null,
+    institutionalTelemetry: null,
     tvEnlarged: false,
     botHistory: [],
     botMetrics: null,
@@ -752,6 +757,18 @@ document.addEventListener('DOMContentLoaded', () => {
     updateTopTickerUI(tickDir);
     updateMacroStreamUI();
     updateChartCandlesAndEMAs(data.candles, requestedTf, data.provider);
+
+    if (state.coreLiveSignals.length > 0 || state.coreFutureSetups.length > 0) {
+      applyInstitutionalOverlayToState().then(() => {
+        if (state.feedState !== 'LOADING' && state.feedState !== 'ERROR') {
+          renderSignalFeed();
+          renderFutureSetups();
+          updateHeroSignalUI();
+        }
+      });
+    } else {
+      applyInstitutionalOverlayToState({ telemetryOnly: true });
+    }
 
     if (!state.calcSeeded) {
       seedCalculatorFromMarket();
@@ -1461,15 +1478,19 @@ document.addEventListener('DOMContentLoaded', () => {
         try { signalsAbortCtrl.abort('demo_mode'); } catch (_) {}
       }
       const demoCards = buildDemoPreviewSignals(state.timeframe);
-      state.liveSignals = demoCards.filter((s) => s.status === 'ACTIVE');
-      state.futureSetups = demoCards.filter((s) => s.status === 'PENDING');
+      state.coreLiveSignals = demoCards.filter((s) => s.status === 'ACTIVE');
+      state.coreFutureSetups = demoCards.filter((s) => s.status === 'PENDING');
+      state.liveSignals = [...state.coreLiveSignals];
+      state.futureSetups = [...state.coreFutureSetups];
       state.allSignals = demoCards;
       state.signal = demoCards[0];
       updateFeedHealthUI();
       renderFeedStateBanner();
-      renderSignalFeed();
-      renderFutureSetups();
-      updateHeroSignalUI();
+      applyInstitutionalOverlayToState().then(() => {
+        renderSignalFeed();
+        renderFutureSetups();
+        updateHeroSignalUI();
+      });
     } else {
       fetchLiveSignals({ forceRefresh: true, showSkeleton: true });
     }
@@ -1520,9 +1541,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (droppedSub2R > 0) {
       console.debug(`[Gold USD] Filtered ${droppedSub2R} sub-2R signal(s) cleanly before render.`);
     }
-    state.liveSignals = normalizedLive;
-    state.futureSetups = normalizedFuture;
-    state.allSignals = [...state.liveSignals, ...state.futureSetups];
+    state.coreLiveSignals = normalizedLive;
+    state.coreFutureSetups = normalizedFuture;
+    state.liveSignals = [...normalizedLive];
+    state.futureSetups = [...normalizedFuture];
+    state.allSignals = [...normalizedLive, ...normalizedFuture];
     state.indicators = data.indicators || null;
     state.smcAnalysis = data.smc_analysis || null;
     if (data.macro) state.macro = data.macro;
@@ -1534,13 +1557,15 @@ document.addEventListener('DOMContentLoaded', () => {
       updateTopTickerUI(null);
     }
 
+    await applyInstitutionalOverlayToState();
+
     const matchingSelection = state.signal && state.allSignals.find((s) => s.id === state.signal.id);
     if (matchingSelection) {
       state.signal = matchingSelection;
     } else if (state.liveSignals.length > 0) {
       state.signal = state.liveSignals[0];
     } else {
-      state.signal = state.futureSetups[0] || null;
+      state.signal = state.futureSetups[0] || state.allSignals[0] || null;
     }
 
     transitionFeedState('LIVE', { errorMessage: null });
@@ -1637,7 +1662,180 @@ document.addEventListener('DOMContentLoaded', () => {
       items = items.filter((sig) => sig.strategyKey === state.feedStrategyFilter);
     }
 
+    // Institutional Meta-Bot Layer filter
+    if (state.feedBotFilter === 'CORE') {
+      items = items.filter((sig) => (sig.botSource || 'CORE_BOT') === 'CORE_BOT' || sig.botSource === 'HYBRID_CONFLUENCE');
+    } else if (state.feedBotFilter === 'SWEEP') {
+      items = items.filter((sig) => sig.botSource === 'INSTITUTIONAL_SWEEP_BOT' || sig.botSource === 'HYBRID_CONFLUENCE' || sig.institutionalOverlay?.sweepDetected);
+    } else if (state.feedBotFilter === 'A_PLUS') {
+      items = items.filter((sig) => {
+        const ov = sig.institutionalOverlay;
+        return !ov || (ov.overlayScore >= 65 && ov.tier !== 'VETOED');
+      });
+    }
+
     return items;
+  }
+
+  let overlaySeq = 0;
+  const BOT_FILTER_LS_KEY = 'gold_usd_bot_filter_v1';
+
+  async function fetchInstitutionalContext({ force = false } = {}) {
+    const instApi = window.GoldUsdInstitutional;
+    try {
+      let data = null;
+      if (instApi && typeof instApi.fetchCachedInstitutionalContext === 'function') {
+        data = await instApi.fetchCachedInstitutionalContext({
+          endpoint: '/api/institutional-context?includeMacro=1',
+          force,
+          timeoutMs: 2400,
+        });
+      } else {
+        const ctrl = new AbortController();
+        const tid = setTimeout(() => { try { ctrl.abort('inst_timeout'); } catch (_) {} }, 2400);
+        try {
+          const res = await fetch('/api/institutional-context?includeMacro=1', { signal: ctrl.signal });
+          if (res.ok) data = await res.json();
+        } finally {
+          clearTimeout(tid);
+        }
+      }
+      if (data && typeof data === 'object') {
+        state.institutionalContext = data;
+      }
+    } catch (_) {
+      // Fail-open guarantee: retain null/prior state with zero crashes
+    }
+    updateInstitutionalTelemetryStrip();
+    return state.institutionalContext;
+  }
+
+  function updateInstitutionalTelemetryStrip() {
+    const t = state.institutionalTelemetry;
+    const ctx = state.institutionalContext;
+    const vwapEl = document.getElementById('inst-tel-vwap');
+    const pocEl = document.getElementById('inst-tel-poc');
+    const liqEl = document.getElementById('inst-tel-liq');
+    const cotEl = document.getElementById('inst-tel-cot');
+    const fixEl = document.getElementById('inst-tel-fix');
+
+    if (vwapEl) vwapEl.textContent = t?.vwap != null ? formatPrice(t.vwap) : '—';
+    if (pocEl) pocEl.textContent = t?.poc != null ? formatPrice(t.poc) : '—';
+    if (liqEl) {
+      const bsl = t?.nearestBsl ? `BSL ${formatPrice(t.nearestBsl.price)}` : null;
+      const ssl = t?.nearestSsl ? `SSL ${formatPrice(t.nearestSsl.price)}` : null;
+      liqEl.textContent = (bsl || ssl) ? [bsl, ssl].filter(Boolean).join(' / ') : '—';
+    }
+    if (cotEl) {
+      const cot = ctx?.cot;
+      if (cot && cot.cotRegime) {
+        cotEl.textContent = `${cot.cotRegime} (${cot.cotIndex52w ?? '—'}/100)`;
+      } else {
+        cotEl.textContent = t?.cotRegime && t.cotRegime !== 'UNAVAILABLE'
+          ? `${t.cotRegime} (${t.cotIndex52w ?? '—'}/100)`
+          : 'Unavailable';
+      }
+    }
+    if (fixEl) {
+      fixEl.style.display = t?.londonFixActive ? 'inline-flex' : 'none';
+    }
+  }
+
+  async function applyInstitutionalOverlayToState({ telemetryOnly = false } = {}) {
+    const seq = ++overlaySeq;
+    const rawCore = [...(state.coreLiveSignals || []), ...(state.coreFutureSetups || [])];
+    const instApi = window.GoldUsdInstitutional;
+
+    if (!instApi || typeof instApi.runInstitutionalMetaOverlay !== 'function') {
+      if (!telemetryOnly && rawCore.length > 0) {
+        state.liveSignals = [...state.coreLiveSignals];
+        state.futureSetups = [...state.coreFutureSetups];
+        state.allSignals = rawCore;
+      }
+      updateInstitutionalTelemetryStrip();
+      return;
+    }
+
+    try {
+      const mode = state.feedBotFilter === 'A_PLUS' ? 'STRICT_INSTITUTIONAL_ONLY' : 'ENRICH_AND_MERGE';
+      const result = await instApi.runInstitutionalMetaOverlay({
+        coreSignals: rawCore,
+        candles: state.ohlcHistory || [],
+        timeframe: state.timeframe,
+        mode,
+        cotContext: state.institutionalContext?.cot || null,
+        macroContext: state.institutionalContext?.macro || null,
+        fallbackMacro: state.macro || null,
+        cmeOrderFlow: state.institutionalContext?.cmeOrderFlow || null,
+      });
+
+      if (seq !== overlaySeq) return;
+      if (result?.telemetry) {
+        state.institutionalTelemetry = result.telemetry;
+      }
+      if (!telemetryOnly && Array.isArray(result?.signals)) {
+        state.allSignals = result.signals;
+        state.liveSignals = result.signals.filter((s) => s.status === 'ACTIVE');
+        state.futureSetups = result.signals.filter((s) => s.status === 'PENDING');
+      }
+    } catch (err) {
+      // Fail-open guarantee: core signals remain completely intact
+      console.debug('[Gold USD] Institutional overlay fail-open fallback:', err?.message || err);
+      if (!telemetryOnly) {
+        state.liveSignals = [...state.coreLiveSignals];
+        state.futureSetups = [...state.coreFutureSetups];
+        state.allSignals = rawCore;
+      }
+    }
+
+    updateInstitutionalTelemetryStrip();
+  }
+
+  function buildInstitutionalAuditHtml(sig) {
+    const ov = sig?.institutionalOverlay;
+    if (!ov) return '';
+    const breakdownRows = (ov.scoreBreakdown || [])
+      .map((row) => `
+        <tr>
+          <td title="${escapeHtml(row.detail || '')}">${escapeHtml(row.factor)}</td>
+          <td style="color:${row.points > 0 ? 'var(--emerald)' : row.points < 0 ? 'var(--ruby)' : 'var(--text-dim)'};">
+            ${row.points >= 0 ? '+' : ''}${row.points} pts
+          </td>
+        </tr>
+      `).join('');
+
+    return `
+      <details class="inst-audit-details">
+        <summary class="inst-audit-summary">
+          <span>Institutional Meta-Bot Audit (${ov.overlayScore}/100 • ${escapeHtml(ov.tier)})</span>
+          <span class="font-mono" style="font-size:10px;color:var(--text-dim);">▼ Expand</span>
+        </summary>
+        <div class="inst-audit-body">
+          <div class="inst-audit-kv-grid">
+            <div class="inst-audit-kv">
+              <span>Swept Liquidity Pool</span>
+              <strong>${escapeHtml(ov.sweepSummary || (ov.sweepDetected ? 'Liquidity sweep confirmed' : 'None triggered'))}</strong>
+            </div>
+            <div class="inst-audit-kv">
+              <span>VWAP &amp; Profile Runway</span>
+              <strong>${escapeHtml(ov.vwapAlignment)} • ${escapeHtml(ov.volumeProfileRunway)}</strong>
+            </div>
+            <div class="inst-audit-kv">
+              <span>CFTC Gold COT</span>
+              <strong>${escapeHtml(ov.cotRegime)}${ov.cotIndex52w != null ? ` (${ov.cotIndex52w}/100)` : ''}${ov.cotReportDate ? ` • ${escapeHtml(ov.cotReportDate)}` : ''}</strong>
+            </div>
+            <div class="inst-audit-kv">
+              <span>SMT / CME GC Flow</span>
+              <strong>${ov.smtConfirmed ? 'SMT Confirmed' : 'SMT Neutral'} • ${escapeHtml(ov.cmeAbsorptionStatus)}</strong>
+            </div>
+          </div>
+          ${(ov.vetoReasons || []).length > 0 ? `<div style="color:var(--ruby);font-size:10.5px;font-weight:700;">Veto Warning: ${escapeHtml(ov.vetoReasons.join(', '))}</div>` : ''}
+          <table class="inst-audit-score-table" aria-label="Institutional Score Breakdown">
+            <tbody>${breakdownRows}</tbody>
+          </table>
+        </div>
+      </details>
+    `;
   }
 
   function buildDynamicRrDetailHtml(sig) {
@@ -1695,6 +1893,7 @@ document.addEventListener('DOMContentLoaded', () => {
       rr: document.getElementById('sig-rr'),
       rrSub: document.getElementById('sig-rr-sub'),
       rrBarPanel: document.getElementById('hero-dynamic-rr-bar'),
+      instAudit: document.getElementById('hero-inst-audit'),
       reason: document.getElementById('hero-reason'),
       score: document.getElementById('gauge-score-num'),
       gauge: document.getElementById('gauge-circle'),
@@ -1734,6 +1933,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (els.rr) els.rr.textContent = '—';
       if (els.rrSub) els.rrSub.textContent = 'Awaiting Zone Tap';
       if (els.rrBarPanel) els.rrBarPanel.innerHTML = '';
+      if (els.instAudit) els.instAudit.innerHTML = '';
 
       const nextF = state.futureSetups[0];
       if (els.reason) {
@@ -1798,9 +1998,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (els.rr) els.rr.textContent = sig.riskRewardDisplay || sig.riskReward || '—';
     if (els.rrSub) els.rrSub.textContent = `ATR(${sig.indicators?.atr14 ?? '14'}) • Max 1:${sig.maxRR ?? sig.takeProfits?.[sig.takeProfits.length - 1]?.rr ?? '—'}`;
     if (els.rrBarPanel) els.rrBarPanel.innerHTML = buildDynamicRrDetailHtml(sig);
+    if (els.instAudit) els.instAudit.innerHTML = buildInstitutionalAuditHtml(sig);
     if (els.reason) els.reason.textContent = `${sig.confluences?.smc?.zone || ''} • ${sig.confluences?.priceAction?.pattern || ''} • ${sig.confluences?.ema?.note || ''}`;
 
-    const conf = Number(sig.confidence || 0);
+    const conf = Number(sig.institutionalOverlay?.overlayScore ?? sig.confidence ?? 0);
     const inst = Number(sig.confidence_inst ?? conf);
     const macro = Number(sig.confidence_macro ?? conf);
     const tech = Number(sig.confidence_tech ?? conf);
@@ -1826,7 +2027,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const dirClass = isBuy ? 'sig-long' : 'sig-short';
     const statusBorderClass = isPending ? 'sig-predictive' : '';
     const badgeClass = isBuy ? 'sig-dir-long' : 'sig-dir-short';
-    const confClass = sig.confidence >= 85 ? 'sig-conf-high' : sig.confidence >= 70 ? 'sig-conf-med' : 'sig-conf-low';
+    const ov = sig.institutionalOverlay || null;
+    const displayScore = Number(ov?.overlayScore ?? sig.confidence ?? 0);
+    const confClass = displayScore >= 80 ? 'sig-conf-high' : displayScore >= 65 ? 'sig-conf-med' : 'sig-conf-low';
+    const tierDotClass = !ov
+      ? ''
+      : ov.tier === 'VETOED'
+        ? 'sig-tier-dot--vetoed'
+        : ov.overlayScore >= 80
+          ? 'sig-tier-dot--aplus'
+          : ov.overlayScore >= 65
+            ? 'sig-tier-dot--btier'
+            : 'sig-tier-dot--caution';
+    const tierDotHtml = tierDotClass ? `<span class="sig-tier-dot ${tierDotClass}" title="Institutional Tier: ${escapeHtml(ov.tier)} (${displayScore}%)"></span>` : '';
 
     const statusBadge = sig.isDemo
       ? `<span class="badge-demo-tag">DEMO • ${escapeHtml(sig.status)}</span>`
@@ -1858,13 +2071,24 @@ document.addEventListener('DOMContentLoaded', () => {
     const inst = sig.confidence_inst ?? sig.confidence;
     const macro = sig.confidence_macro ?? sig.confidence;
     const tech = sig.confidence_tech ?? sig.confidence;
-    const tagsHtml = (sig.tags || []).map((t) => `<span class="sig-tag-pill">${escapeHtml(t)}</span>`).join('');
-    const pb = getPlaybookById(sig.strategyKey);
-    const pbChipHtml = `<button type="button" class="sig-playbook-btn" data-open-playbook="${escapeHtml(pb.id)}" data-pb-tf="${escapeHtml(sig.timeframe)}" title="Open ${escapeHtml(pb.name)} Playbook">${escapeHtml(pb.shortName)} ↗</button>`;
+    const tagsHtml = (sig.tags || []).slice(0, 2).map((t) => `<span class="sig-tag-pill">${escapeHtml(t)}</span>`).join('');
+    const instBadgesHtml = (ov?.badges || [])
+      .slice(0, 2)
+      .map((b) => `<span class="sig-tag-pill sig-tag-pill--inst">${escapeHtml(b)}</span>`)
+      .join('');
+    const isInstSweepStrat = sig.strategyKey === 'institutional_sl_sweep_reclaim';
+    const pb = getPlaybookById(isInstSweepStrat ? 'ob_liquidity_sweep' : sig.strategyKey);
+    const pbChipHtml = `<button type="button" class="sig-playbook-btn" data-open-playbook="${escapeHtml(pb.id)}" data-pb-tf="${escapeHtml(sig.timeframe)}" title="Open ${escapeHtml(pb.name)} Playbook">${escapeHtml(isInstSweepStrat ? 'SL Sweep' : pb.shortName)} ↗</button>`;
+    const botSourcePillHtml = sig.botSource === 'HYBRID_CONFLUENCE'
+      ? '<span class="sig-bot-pill sig-bot-pill--hybrid" title="Core Bot + Institutional SL Sweep Confluence">HYBRID A+</span>'
+      : sig.botSource === 'INSTITUTIONAL_SWEEP_BOT'
+        ? '<span class="sig-bot-pill sig-bot-pill--sweep" title="Algorithmic SL-Cluster Sweep Reclaim">INST. SWEEP</span>'
+        : '';
     const rrLabel = sig.riskRewardDisplay || sig.riskReward || '—';
     const maxRrVal = Number(sig.maxRR || sig.takeProfits?.[sig.takeProfits.length - 1]?.rr || 0);
     const highRrCls = maxRrVal >= 4.0 ? ' sig-rr--high' : '';
     const detailDrawerRrHtml = buildDynamicRrDetailHtml(sig);
+    const instAuditHtml = buildInstitutionalAuditHtml(sig);
 
     return {
       className: `sig-item sig-rect-card ${dirClass} ${statusBorderClass}${isActive ? ' sig-active' : ''}`,
@@ -1875,10 +2099,11 @@ document.addEventListener('DOMContentLoaded', () => {
             ${statusBadge}
             <span class="sig-symbol-pill">${escapeHtml(sig.symbol)}</span>
             <button type="button" class="sig-tf-chip" data-switch-tf="${escapeHtml(sig.timeframe)}" title="Sync terminal to ${escapeHtml(sig.timeframe)}">${escapeHtml(sig.timeframe)}</button>
+            ${botSourcePillHtml}
           </div>
           <div class="sig-header-right">
             <span class="sig-rr${highRrCls}" title="Dynamic Structural R:R Range">${escapeHtml(rrLabel)} R:R</span>
-            <span class="sig-conf-badge ${confClass}">${sig.confidence}%</span>
+            <span class="sig-conf-badge ${confClass}">${tierDotHtml}${displayScore}%</span>
           </div>
         </div>
 
@@ -1926,12 +2151,12 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
 
         <div class="sig-footer">
-          <div class="sig-tags-row">${tagsHtml}${pbChipHtml}</div>
+          <div class="sig-tags-row">${tagsHtml}${instBadgesHtml}${pbChipHtml}</div>
           <span class="sig-time" title="${escapeHtml(formatTzTooltip(sig.createdAt))}">${escapeHtml(formatUtcTimestamp(sig.createdAt))}</span>
         </div>
 
         <div class="sig-expand-btn" onclick="toggleSigExpand(this)">
-          <i data-lucide="chevron-down"></i> Dynamic TP Ladder, R:R Bar &amp; Confidence
+          <i data-lucide="chevron-down"></i> Dynamic TP Ladder, R:R Bar &amp; Institutional Audit
         </div>
         <div class="sig-expanded-detail" style="display:none;">
           ${detailDrawerRrHtml}
@@ -1950,6 +2175,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <span class="sig-pillar-val text-emerald">${tech}%</span>
             <div class="sig-pillar-bar"><div class="sig-pillar-fill" style="width:${tech}%;background:var(--emerald);"></div></div>
           </div>
+          ${instAuditHtml}
         </div>
       `,
     };
@@ -1997,6 +2223,7 @@ document.addEventListener('DOMContentLoaded', () => {
             ${totalAcrossAllTfs > 0 ? `<span style="color:var(--text-secondary);">(${totalAcrossAllTfs} setup${totalAcrossAllTfs === 1 ? '' : 's'} available across multi-TF / all filters)</span>` : ''}
           </div>
           <div class="feed-empty-actions">
+            ${state.feedBotFilter !== 'ALL' ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-all-bots">All Bots</button>` : ''}
             ${state.feedStrategyFilter ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-all-playbooks">All Playbooks</button>` : ''}
             ${state.feedDirFilter !== 'ALL' ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-all-dir">Show All Directions</button>` : ''}
             ${state.feedActiveOnly ? `<button type="button" class="btn btn-outline btn-xs" id="btn-empty-include-pending">Include Queued Setups</button>` : ''}
@@ -2006,6 +2233,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
       `;
 
+      document.getElementById('btn-empty-all-bots')?.addEventListener('click', () => setFeedBotFilter('ALL'));
       document.getElementById('btn-empty-all-playbooks')?.addEventListener('click', () => {
         state.feedStrategyFilter = null;
         renderSignalFeed();
@@ -2051,7 +2279,7 @@ document.addEventListener('DOMContentLoaded', () => {
       });
 
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.sig-expand-btn') || e.target.closest('.sig-expanded-detail') || e.target.closest('[data-switch-tf]') || e.target.closest('[data-open-playbook]')) return;
+        if (e.target.closest('.sig-expand-btn') || e.target.closest('.sig-expanded-detail') || e.target.closest('.inst-audit-details') || e.target.closest('[data-switch-tf]') || e.target.closest('[data-open-playbook]')) return;
         document.querySelectorAll('#signal-feed-list .sig-item').forEach((el) => el.classList.remove('sig-active'));
         card.classList.add('sig-active');
         state.signal = sig;
@@ -2166,7 +2394,37 @@ document.addEventListener('DOMContentLoaded', () => {
     renderSignalFeed();
   }
 
+  function setFeedBotFilter(botFilter, { persist = true, reRun = true } = {}) {
+    const allowed = new Set(['ALL', 'CORE', 'SWEEP', 'A_PLUS']);
+    const next = allowed.has(botFilter) ? botFilter : 'ALL';
+    const prev = state.feedBotFilter;
+    state.feedBotFilter = next;
+
+    if (persist) {
+      try { localStorage.setItem(BOT_FILTER_LS_KEY, next); } catch (_) {}
+    }
+
+    document.querySelectorAll('#feed-bot-filters .bot-filter-pill').forEach((btn) => {
+      const active = btn.getAttribute('data-bot') === next;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+
+    if (reRun && (prev === 'A_PLUS' || next === 'A_PLUS') && (state.coreLiveSignals.length > 0 || state.coreFutureSetups.length > 0)) {
+      applyInstitutionalOverlayToState().then(() => {
+        renderSignalFeed();
+        updateHeroSignalUI();
+      });
+    } else {
+      renderSignalFeed();
+    }
+  }
+
   function initFeedFilterControls() {
+    document.querySelectorAll('#feed-bot-filters .bot-filter-pill').forEach((btn) => {
+      btn.addEventListener('click', () => setFeedBotFilter(btn.getAttribute('data-bot')));
+    });
+
     document.querySelectorAll('#feed-dir-filters .filter-pill').forEach((btn) => {
       btn.addEventListener('click', () => setFeedDirectionFilter(btn.getAttribute('data-dir')));
     });
@@ -2183,6 +2441,13 @@ document.addEventListener('DOMContentLoaded', () => {
       setDemoMode(!state.demoMode);
     });
 
+    let savedBotFilter = 'ALL';
+    try {
+      const stored = localStorage.getItem(BOT_FILTER_LS_KEY);
+      if (['ALL', 'CORE', 'SWEEP', 'A_PLUS'].includes(stored)) savedBotFilter = stored;
+    } catch (_) {}
+
+    setFeedBotFilter(savedBotFilter, { persist: false, reRun: false });
     setFeedDirectionFilter('ALL');
     setFeedActiveOnly(false);
     setFeedTfScope(false);
@@ -4931,9 +5196,22 @@ document.addEventListener('DOMContentLoaded', () => {
     await Promise.all([
       fetchSpotAndCandles(state.timeframe, { forceRefresh: false }),
       fetchLiveSignals({ forceRefresh: false, showSkeleton: true }),
+      fetchInstitutionalContext(),
       fetchBotHistory(),
       loadDrawingsFromBackend(),
     ]);
+
+    window.addEventListener('goldusd:institutional-ready', () => {
+      if (state.coreLiveSignals.length > 0 || state.coreFutureSetups.length > 0 || state.ohlcHistory.length > 0) {
+        applyInstitutionalOverlayToState().then(() => {
+          if (state.feedState !== 'LOADING' && state.feedState !== 'ERROR') {
+            renderSignalFeed();
+            renderFutureSetups();
+            updateHeroSignalUI();
+          }
+        });
+      }
+    });
 
     restartPollingTimers();
     console.log('[Gold USD] Booted with hybrid DST-safe Timezone engine, 6 GoldPlaybooks, calculateXauRisk(), and TV sync.');

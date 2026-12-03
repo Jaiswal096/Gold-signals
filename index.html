@@ -22,7 +22,14 @@
   <script src="./src/utils/timezone.js"></script>
   <script type="module">
     import * as dynamicRR from './src/utils/dynamicRR.mjs';
+    import * as institutionalOrchestrator from './src/bots/institutional/institutionalOrchestrator.mjs';
+    import * as cotPositioningBot from './src/bots/institutional/cotPositioningBot.mjs';
     window.GoldUsdDynamicRR = dynamicRR;
+    window.GoldUsdInstitutional = {
+      ...institutionalOrchestrator,
+      ...cotPositioningBot,
+    };
+    window.dispatchEvent(new CustomEvent('goldusd:institutional-ready'));
   </script>
   <!-- Deferred scripts: zero render blocking for ultra-fast first paint -->
   <script defer src="https://unpkg.com/lucide@latest"></script>
@@ -221,6 +228,13 @@
           </div>
 
           <div class="signals-controls-right">
+            <div class="bot-filter-group" id="feed-bot-filters" role="group" aria-label="Bot Layer Filter">
+              <button type="button" class="bot-filter-pill active" data-bot="ALL" title="Show Core + Institutional Sweep Signals">All Bots</button>
+              <button type="button" class="bot-filter-pill" data-bot="CORE" title="Core SMC, Price Action &amp; EMA Bots">Core Bots</button>
+              <button type="button" class="bot-filter-pill" data-bot="SWEEP" title="Institutional SL-Cluster Sweep &amp; Hybrid Setups">Institutional Sweep</button>
+              <button type="button" class="bot-filter-pill bot-filter-aplus" data-bot="A_PLUS" title="Strict Institutional Only (Score >= 65%, zero vetoes; A+ >= 80%)">A+ Only</button>
+            </div>
+
             <div class="dir-filter-group" id="feed-dir-filters" role="group" aria-label="Direction Filter">
               <button type="button" class="filter-pill active" data-dir="ALL">All</button>
               <button type="button" class="filter-pill filter-buy" data-dir="BUY">BUY</button>
@@ -242,6 +256,18 @@
 
             <span class="signals-count-badge font-mono" id="signals-count-badge">0 Active Setups</span>
           </div>
+        </div>
+
+        <!-- Compact Single-Line Institutional Telemetry Strip -->
+        <div class="inst-telemetry-strip font-mono" id="institutional-telemetry-strip" aria-live="polite">
+          <span class="inst-tel-item">VWAP: <strong id="inst-tel-vwap">—</strong></span>
+          <span class="inst-tel-sep">•</span>
+          <span class="inst-tel-item">POC: <strong id="inst-tel-poc">—</strong></span>
+          <span class="inst-tel-sep">•</span>
+          <span class="inst-tel-item">Liquidity: <strong id="inst-tel-liq">—</strong></span>
+          <span class="inst-tel-sep">•</span>
+          <span class="inst-tel-item">CFTC COT: <strong id="inst-tel-cot">Syncing...</strong></span>
+          <span class="inst-tel-fix-badge" id="inst-tel-fix" style="display:none;">LONDON FIX</span>
         </div>
 
         <!-- Explicit Stale / Error / Demo Mode Banner -->
@@ -603,6 +629,8 @@
                 </div>
               </div>
             </div>
+
+            <div class="hero-inst-audit-wrap" id="hero-inst-audit"></div>
           </div>
 
           <div class="card-footer">

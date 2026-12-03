@@ -6,7 +6,20 @@ if (!fs.existsSync(dist)) {
   fs.mkdirSync(dist, { recursive: true });
 }
 
-const files = ['index.html', 'style.css', 'app.js', 'README.md', 'src/utils/timezone.js', 'src/utils/dynamicRR.mjs'];
+const files = [
+  'index.html',
+  'style.css',
+  'app.js',
+  'README.md',
+  'src/utils/timezone.js',
+  'src/utils/dynamicRR.mjs',
+  'src/bots/institutional/types.ts',
+  'src/bots/institutional/liquiditySweepBot.mjs',
+  'src/bots/institutional/auctionProfileBot.mjs',
+  'src/bots/institutional/cotPositioningBot.mjs',
+  'src/bots/institutional/smtAndOrderFlowBot.mjs',
+  'src/bots/institutional/institutionalOrchestrator.mjs',
+];
 for (const file of files) {
   if (fs.existsSync(file)) {
     const dest = path.join(dist, file);
