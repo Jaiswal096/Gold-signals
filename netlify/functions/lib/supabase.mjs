@@ -86,10 +86,11 @@ export async function upsertSignals(rows) {
   if (!Array.isArray(rows) || rows.length === 0) {
     return { ok: true, data: [] };
   }
+  const cleanRows = rows.map(({ strategyKey: _sk, botSource: _bs, botLabel: _bl, institutionalOverlay: _io, ...dbCols }) => dbCols);
   return sbFetch('signals?on_conflict=id', {
     method: 'POST',
     headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-    body: rows,
+    body: cleanRows,
   });
 }
 
