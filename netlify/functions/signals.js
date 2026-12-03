@@ -3,7 +3,8 @@
  * Delegates to unified Supabase `signals` table (or returns structured empty list when unconfigured).
  */
 
-import { getSupabaseConfig, querySignals, upsertSignals } from './lib/supabase.mjs';
+import { getSupabaseConfig, querySignals, upsertSignals, deleteOlderClosedSignals } from './lib/supabase.mjs';
+import { isOlderThanTwoDays } from '../../src/utils/pruneOlderSignals.mjs';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -27,6 +28,7 @@ export const handler = async (event) => {
   }
 
   if (event.httpMethod === 'GET') {
+    await deleteOlderClosedSignals().catch(() => {});
     const res = await querySignals('order=opened_at.desc&limit=30');
     if (!res.ok) {
       return {
@@ -35,10 +37,14 @@ export const handler = async (event) => {
         body: JSON.stringify({ error: res.error }),
       };
     }
+    const nowMs = Date.now();
+    const filtered = (res.data || []).filter((s) =>
+      ['LIVE', 'FUTURE_SETUP'].includes(String(s.status || '').toUpperCase()) || !isOlderThanTwoDays(s, nowMs)
+    );
     return {
       statusCode: 200,
       headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-      body: JSON.stringify(res.data || []),
+      body: JSON.stringify(filtered),
     };
   }
 

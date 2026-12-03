@@ -3,7 +3,8 @@
  * Strictly handles BOT_PROVIDER historical records — zero fabricated/demo rows.
  */
 
-import { querySignals, upsertSignals, getSupabaseConfig } from './supabase.mjs';
+import { querySignals, upsertSignals, getSupabaseConfig, deleteOlderClosedSignals } from './supabase.mjs';
+import { pruneExpiredOlderSignals, TWO_DAYS_MS } from '../../../src/utils/pruneOlderSignals.mjs';
 
 const VALID_DIRECTIONS = new Set(['LONG', 'SHORT']);
 const VALID_TF = new Set(['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']);
@@ -150,7 +151,10 @@ export async function fetchFromSignalBot() {
       return { configured: true, ok: false, records: [], error: 'BOT_PAYLOAD_NOT_ARRAY' };
     }
 
-    const normalized = list.map((item, idx) => normalizeBotRecord(item, idx)).filter(Boolean);
+    const normalized = pruneExpiredOlderSignals(
+      list.map((item, idx) => normalizeBotRecord(item, idx)).filter(Boolean),
+      Date.now()
+    );
     return { configured: true, ok: true, records: normalized, error: null };
   } catch (err) {
     return { configured: true, ok: false, records: [], error: err.message || 'BOT_FETCH_FAILED' };
@@ -294,26 +298,33 @@ export async function loadBotHistory(requestedSource = 'AUTO') {
   const wantBotOnly = requestedSource === 'BOT_PROVIDER' && hasBotUrl;
 
   if (sb.configured) {
+    // Rolling 48-hour cleanup in Supabase before querying historical rows
+    await deleteOlderClosedSignals(TWO_DAYS_MS).catch(() => {});
+
     // 1. Check external BOT_PROVIDER rows if requested or configured
     if (requestedSource === 'BOT_PROVIDER' || requestedSource === 'AUTO') {
       const botRes = await querySignals('source=eq.BOT_PROVIDER&order=closed_at.desc.nullslast,opened_at.desc&limit=100');
       if (botRes.ok && Array.isArray(botRes.data) && botRes.data.length > 0) {
-        return {
-          ok: true,
-          active_source: 'BOT_PROVIDER',
-          configured: true,
-          supabase_configured: true,
-          bot_configured: hasBotUrl,
-          open_live_count: 0,
-          history: botRes.data,
-          metrics: computeBotMetrics(botRes.data),
-          message: null,
-        };
+        const freshBotRows = pruneExpiredOlderSignals(botRes.data, Date.now());
+        if (freshBotRows.length > 0) {
+          return {
+            ok: true,
+            active_source: 'BOT_PROVIDER',
+            configured: true,
+            supabase_configured: true,
+            bot_configured: hasBotUrl,
+            open_live_count: 0,
+            history: freshBotRows,
+            metrics: computeBotMetrics(freshBotRows),
+            message: null,
+          };
+        }
       }
 
       if (hasBotUrl) {
         const synced = await syncBotHistoryToSupabase();
-        if (synced.records.length > 0) {
+        const freshSynced = pruneExpiredOlderSignals(synced.records, Date.now());
+        if (freshSynced.length > 0) {
           return {
             ok: true,
             active_source: 'BOT_PROVIDER',
@@ -321,8 +332,8 @@ export async function loadBotHistory(requestedSource = 'AUTO') {
             supabase_configured: true,
             bot_configured: true,
             open_live_count: 0,
-            history: synced.records,
-            metrics: computeBotMetrics(synced.records),
+            history: freshSynced,
+            metrics: computeBotMetrics(freshSynced),
             message: null,
           };
         }
@@ -364,7 +375,7 @@ export async function loadBotHistory(requestedSource = 'AUTO') {
       };
     }
 
-    const rows = Array.isArray(closedRes.data) ? closedRes.data : [];
+    const rows = pruneExpiredOlderSignals(Array.isArray(closedRes.data) ? closedRes.data : [], Date.now());
     const openLiveCount = openRes.ok && Array.isArray(openRes.data) ? openRes.data.length : 0;
 
     return {

@@ -513,6 +513,7 @@ export function emitInstitutionalSweepSignals({
       timeframe: tf,
       status: 'ACTIVE',
       botSource: 'INSTITUTIONAL_SWEEP_BOT',
+      botLabel: 'H-F-Signals sp',
       strategy: 'INSTITUTIONAL_SL_SWEEP_RECLAIM',
       strategyKey: 'institutional_sl_sweep_reclaim',
       entry,
@@ -547,7 +548,7 @@ export function emitInstitutionalSweepSignals({
         },
         ema: {
           alignment: 'FLAT',
-          note: `Institutional SL Sweep Reclaim (${tf})`,
+          note: `H-F-Signals sp SL Sweep Reclaim (${tf})`,
         },
       },
       tags: ['SL SWEEP', ev.pool.label, `1:${val.maxRR}`],

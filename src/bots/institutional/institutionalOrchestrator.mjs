@@ -46,6 +46,12 @@ function isInInstitutionalLiquiditySession(nowDate) {
   return londonKillzone || nyOverlapKillzone;
 }
 
+export function getBotDisplayLabel(botSource) {
+  if (botSource === 'HYBRID_CONFLUENCE') return 'H-F-Signals sp + Core';
+  if (botSource === 'INSTITUTIONAL_SWEEP_BOT') return 'H-F-Signals sp';
+  return 'Core Bot';
+}
+
 function fuseCoreAndSweepSignal(coreSig, sweepSig) {
   const fused = cloneSignal(coreSig);
   fused.botSource = 'HYBRID_CONFLUENCE';
@@ -145,7 +151,7 @@ export async function runInstitutionalMetaOverlay({
     scoreBreakdown.push({
       factor: 'Base Strategy Trigger',
       points: 35,
-      detail: isSweepBot ? 'Institutional SL-Sweep Reclaim' : `${sig.strategy || 'Core SMC/PA/EMA'} trigger`,
+      detail: isSweepBot ? 'H-F-Signals sp SL-Sweep Reclaim' : `${sig.strategy || 'Core SMC/PA/EMA'} trigger`,
     });
     if (isHybrid) {
       rawScore += 10;
@@ -265,10 +271,12 @@ export async function runInstitutionalMetaOverlay({
 
     sig.coreConfidence = sig.coreConfidence ?? sig.confidence;
     sig.botSource = botSource;
+    sig.botLabel = getBotDisplayLabel(botSource);
     sig.institutionalOverlay = {
       overlayScore,
       tier,
       botSource,
+      botLabel: sig.botLabel,
       sweepDetected,
       ...(sig.sweepEvent?.summary
         ? { sweepSummary: sig.sweepEvent.summary }

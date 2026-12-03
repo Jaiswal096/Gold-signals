@@ -6693,3 +6693,92 @@ body.tv-enlarged-lock #tab-terminal.tab-content.active {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   v6.9.1 H-F-SIGNALS SP BADGES & TOP-OF-CARD CONFIDENCE PILL
+   ========================================================================== */
+
+.sig-item-header {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sig-header-badges {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.sig-header-right {
+  flex-shrink: 0;
+}
+
+.sig-bot-sub {
+  opacity: 0.78;
+  font-weight: 600;
+}
+
+.sig-conf-top-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.sig-conf-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sig-conf-tier-high {
+  color: #10b981;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.sig-conf-tier-high .sig-conf-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.7);
+}
+
+.sig-conf-tier-med {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.sig-conf-tier-med .sig-conf-dot {
+  background: #38bdf8;
+}
+
+.sig-conf-tier-low {
+  color: #94a3b8;
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
+.sig-conf-tier-low .sig-conf-dot {
+  background: #94a3b8;
+}
+
+.sig-conf-label-short {
+  display: none;
+}
+
+@media (max-width: 1180px), (max-width: 520px) {
+  .sig-conf-label-full {
+    display: none;
+  }
+
+  .sig-conf-label-short {
+    display: inline;
+  }
+}

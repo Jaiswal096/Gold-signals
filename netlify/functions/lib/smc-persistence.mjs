@@ -6,7 +6,7 @@
  */
 
 import { resolveOpenSmcSignals } from './smc-engine.mjs';
-import { getSupabaseConfig, querySignals, upsertSignals, sbFetch } from './supabase.mjs';
+import { getSupabaseConfig, querySignals, upsertSignals, sbFetch, deleteOlderClosedSignals } from './supabase.mjs';
 
 export async function syncSmcLifecycle({ scanResult, m5Candles = [], spot = null }) {
   const sb = getSupabaseConfig();
@@ -61,10 +61,13 @@ export async function syncSmcLifecycle({ scanResult, m5Candles = [], spot = null
 
   // 5. Expire old FUTURE_SETUP rows (>30m old) and upsert fresh ones
   const thirtyMinsAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString();
-  await sbFetch(`signals?source=eq.SMC_ENGINE&status=eq.FUTURE_SETUP&opened_at=lt.${encodeURIComponent(thirtyMinsAgo)}`, {
-    method: 'PATCH',
-    body: { status: 'EXPIRED', updated_at: new Date().toISOString() },
-  });
+  await Promise.allSettled([
+    sbFetch(`signals?source=eq.SMC_ENGINE&status=eq.FUTURE_SETUP&opened_at=lt.${encodeURIComponent(thirtyMinsAgo)}`, {
+      method: 'PATCH',
+      body: { status: 'EXPIRED', updated_at: new Date().toISOString() },
+    }),
+    deleteOlderClosedSignals(),
+  ]);
 
   const rowsToUpsert = [...newLiveToInsert, ...scanResult.future_setups];
   let upsertedCount = 0;

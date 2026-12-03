@@ -97,6 +97,31 @@ export async function querySignals(queryString) {
   return sbFetch(`signals?${queryString}`);
 }
 
+export async function deleteOlderClosedSignals(maxAgeMs = 2 * 24 * 60 * 60 * 1000) {
+  const cfg = getSupabaseConfig();
+  if (!cfg.configured) return { ok: false, configured: false };
+  const cutoffIso = new Date(Date.now() - maxAgeMs).toISOString();
+  const statusFilter = 'status=in.(HIT_TP1,HIT_TP2,HIT_TP3,HIT_SL,CLOSED,EXPIRED)';
+  const [resClosed, resOpened] = await Promise.allSettled([
+    sbFetch(`signals?${statusFilter}&closed_at=lt.${encodeURIComponent(cutoffIso)}`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' },
+      timeoutMs: 3500,
+    }),
+    sbFetch(`signals?${statusFilter}&closed_at=is.null&opened_at=lt.${encodeURIComponent(cutoffIso)}`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' },
+      timeoutMs: 3500,
+    }),
+  ]);
+  return {
+    ok:
+      (resClosed.status === 'fulfilled' && resClosed.value.ok) ||
+      (resOpened.status === 'fulfilled' && resOpened.value.ok),
+    cutoffIso,
+  };
+}
+
 export async function recordMarketStatus({ provider, price, timestamp, freshnessMs = 0 }) {
   return sbFetch('market_status', {
     method: 'POST',

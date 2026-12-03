@@ -404,6 +404,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let spotPollTimerId = null;
   let signalsPollTimerId = null;
   let historyPollTimerId = null;
+  let historyPruneTimerId = null;
   let healthTickTimerId = null;
   let lastLivePayload = null;
   let lastBotHistoryRows = [];
@@ -1807,7 +1808,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return `
       <details class="inst-audit-details">
         <summary class="inst-audit-summary">
-          <span>Institutional Meta-Bot Audit (${ov.overlayScore}/100 • ${escapeHtml(ov.tier)})</span>
+          <span>H-F-Signals sp Audit (${ov.overlayScore}/100 • ${escapeHtml(ov.tier)})</span>
           <span class="font-mono" style="font-size:10px;color:var(--text-dim);">▼ Expand</span>
         </summary>
         <div class="inst-audit-body">
@@ -2028,18 +2029,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const statusBorderClass = isPending ? 'sig-predictive' : '';
     const badgeClass = isBuy ? 'sig-dir-long' : 'sig-dir-short';
     const ov = sig.institutionalOverlay || null;
-    const displayScore = Number(ov?.overlayScore ?? sig.confidence ?? 0);
-    const confClass = displayScore >= 80 ? 'sig-conf-high' : displayScore >= 65 ? 'sig-conf-med' : 'sig-conf-low';
-    const tierDotClass = !ov
-      ? ''
-      : ov.tier === 'VETOED'
-        ? 'sig-tier-dot--vetoed'
-        : ov.overlayScore >= 80
-          ? 'sig-tier-dot--aplus'
-          : ov.overlayScore >= 65
-            ? 'sig-tier-dot--btier'
-            : 'sig-tier-dot--caution';
-    const tierDotHtml = tierDotClass ? `<span class="sig-tier-dot ${tierDotClass}" title="Institutional Tier: ${escapeHtml(ov.tier)} (${displayScore}%)"></span>` : '';
+    const displayScore = Math.max(0, Math.min(100, Math.round(Number(ov?.overlayScore ?? sig.confidence ?? 0))));
+    const confTierClass = (displayScore >= 80 && ov?.tier !== 'VETOED')
+      ? 'sig-conf-tier-high'
+      : displayScore >= 65
+        ? 'sig-conf-tier-med'
+        : 'sig-conf-tier-low';
+    const topConfPillHtml = `
+      <span class="sig-conf-badge sig-conf-top-pill ${confTierClass}" title="Confidence: ${displayScore}%${ov ? ` (${escapeHtml(ov.tier)})` : ''}">
+        <span class="sig-conf-dot"></span>
+        <span class="tabular-nums">${displayScore}% <span class="sig-conf-label-full">Confidence</span><span class="sig-conf-label-short">CONF</span></span>
+      </span>
+    `;
 
     const statusBadge = sig.isDemo
       ? `<span class="badge-demo-tag">DEMO • ${escapeHtml(sig.status)}</span>`
@@ -2078,11 +2079,11 @@ document.addEventListener('DOMContentLoaded', () => {
       .join('');
     const isInstSweepStrat = sig.strategyKey === 'institutional_sl_sweep_reclaim';
     const pb = getPlaybookById(isInstSweepStrat ? 'ob_liquidity_sweep' : sig.strategyKey);
-    const pbChipHtml = `<button type="button" class="sig-playbook-btn" data-open-playbook="${escapeHtml(pb.id)}" data-pb-tf="${escapeHtml(sig.timeframe)}" title="Open ${escapeHtml(pb.name)} Playbook">${escapeHtml(isInstSweepStrat ? 'SL Sweep' : pb.shortName)} ↗</button>`;
+    const pbChipHtml = `<button type="button" class="sig-playbook-btn" data-open-playbook="${escapeHtml(pb.id)}" data-pb-tf="${escapeHtml(sig.timeframe)}" title="Open ${escapeHtml(pb.name)} Playbook">${escapeHtml(isInstSweepStrat ? 'H-F-Signals sp' : pb.shortName)} ↗</button>`;
     const botSourcePillHtml = sig.botSource === 'HYBRID_CONFLUENCE'
-      ? '<span class="sig-bot-pill sig-bot-pill--hybrid" title="Core Bot + Institutional SL Sweep Confluence">HYBRID A+</span>'
+      ? '<span class="sig-bot-pill sig-bot-pill--hybrid" title="H-F-Signals sp + Core Bot Confluence">H-F-Signals sp <span class="sig-bot-sub">+ Core</span></span>'
       : sig.botSource === 'INSTITUTIONAL_SWEEP_BOT'
-        ? '<span class="sig-bot-pill sig-bot-pill--sweep" title="Algorithmic SL-Cluster Sweep Reclaim">INST. SWEEP</span>'
+        ? '<span class="sig-bot-pill sig-bot-pill--sweep" title="H-F-Signals sp Liquidity Sweep Bot">H-F-Signals sp</span>'
         : '';
     const rrLabel = sig.riskRewardDisplay || sig.riskReward || '—';
     const maxRrVal = Number(sig.maxRR || sig.takeProfits?.[sig.takeProfits.length - 1]?.rr || 0);
@@ -2103,7 +2104,7 @@ document.addEventListener('DOMContentLoaded', () => {
           </div>
           <div class="sig-header-right">
             <span class="sig-rr${highRrCls}" title="Dynamic Structural R:R Range">${escapeHtml(rrLabel)} R:R</span>
-            <span class="sig-conf-badge ${confClass}">${tierDotHtml}${displayScore}%</span>
+            ${topConfPillHtml}
           </div>
         </div>
 
@@ -2534,8 +2535,104 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
-     10. HISTORICAL / PAST SIGNALS LOG (SMC_ENGINE Resolved Trades / BOT_PROVIDER)
+     10. HISTORICAL / PAST SIGNALS LOG (48h Live-Time Rolling Auto-Delete)
      ======================================================================== */
+  const PAST_SIGNALS_LS_KEY = 'gold_usd_past_signals_v1';
+  const PAST_SIGNALS_MAX_AGE_MS = 2 * 24 * 60 * 60 * 1000;
+
+  function pruneOlderSignalsClient(rows, nowMs = Date.now()) {
+    if (!Array.isArray(rows)) return [];
+    const ext = window.GoldUsdPruneOlderSignals;
+    if (ext && typeof ext.pruneExpiredOlderSignals === 'function') {
+      return ext.pruneExpiredOlderSignals(rows, nowMs);
+    }
+    const parseTs = (raw) => {
+      if (raw == null) return null;
+      if (typeof raw === 'number') return (!Number.isFinite(raw) || raw <= 0) ? null : (raw < 1e12 ? raw * 1000 : raw);
+      const p = Date.parse(String(raw));
+      return Number.isNaN(p) ? null : p;
+    };
+    return rows.filter((sig) => {
+      if (!sig || typeof sig !== 'object') return false;
+      const ts =
+        parseTs(sig.closedAt) ??
+        parseTs(sig.closed_at) ??
+        parseTs(sig.updatedAt) ??
+        parseTs(sig.updated_at) ??
+        parseTs(sig.createdAt) ??
+        parseTs(sig.created_at) ??
+        parseTs(sig.opened_at) ??
+        parseTs(sig.timestamp);
+      return ts === null ? true : nowMs - ts <= PAST_SIGNALS_MAX_AGE_MS;
+    });
+  }
+
+  function syncPastSignalsStorage(rows) {
+    try {
+      const pruned = pruneOlderSignalsClient(rows, Date.now());
+      localStorage.setItem(PAST_SIGNALS_LS_KEY, JSON.stringify(pruned));
+    } catch (_) {}
+  }
+
+  function loadAndPruneCachedPastSignals() {
+    try {
+      const raw = localStorage.getItem(PAST_SIGNALS_LS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      const pruned = pruneOlderSignalsClient(parsed, Date.now());
+      if (pruned.length < parsed.length) {
+        localStorage.setItem(PAST_SIGNALS_LS_KEY, JSON.stringify(pruned));
+      }
+      return pruned;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function renderEmptyHistoryState(activeSource = 'SMC_ENGINE', message = null) {
+    const banner = document.getElementById('history-status-banner');
+    if (banner && message) {
+      banner.style.display = 'block';
+      banner.innerHTML = `<div class="bot-history-notice"><strong>${escapeHtml(activeSource)} Signal History Ready</strong> — ${escapeHtml(message)}</div>`;
+    }
+    if (historyBody) {
+      historyBody.innerHTML = `
+        <tr>
+          <td colspan="14" style="text-align:center;color:var(--text-dim);padding:20px;">
+            0 closed ${escapeHtml(activeSource)} trades in the past 48 hours.
+          </td>
+        </tr>
+      `;
+    }
+  }
+
+  function runLiveHistoryPruneCycle() {
+    if (!Array.isArray(state.botHistory) || state.botHistory.length === 0) {
+      loadAndPruneCachedPastSignals();
+      return;
+    }
+    const fresh = pruneOlderSignalsClient(state.botHistory, Date.now());
+    if (fresh.length < state.botHistory.length) {
+      state.botHistory = fresh;
+      syncPastSignalsStorage(fresh);
+      if (fresh.length === 0) {
+        lastBotHistoryRows = [];
+        renderEmptyHistoryState('SMC_ENGINE');
+      } else {
+        renderBotHistoryRows(fresh);
+      }
+    }
+  }
+
+  function startHistoryPruneLoop() {
+    if (historyPruneTimerId) clearInterval(historyPruneTimerId);
+    loadAndPruneCachedPastSignals();
+    historyPruneTimerId = setInterval(() => {
+      runLiveHistoryPruneCycle();
+    }, 60_000);
+  }
+
   async function fetchBotHistory() {
     if (!historyBody) return;
     const banner = document.getElementById('history-status-banner');
@@ -2574,27 +2671,17 @@ document.addEventListener('DOMContentLoaded', () => {
         : `Source: SMC_ENGINE • Built-in Resolved Trades${data.open_live_count ? ` (${data.open_live_count} LIVE tracking)` : ''}`;
     }
 
-    state.botHistory = Array.isArray(data.history) ? data.history : [];
+    const rawHistory = Array.isArray(data.history) ? data.history : [];
+    state.botHistory = pruneOlderSignalsClient(rawHistory, Date.now());
+    syncPastSignalsStorage(state.botHistory);
     state.botMetrics = data.metrics || null;
     updateHistoryKPIs(state.botMetrics);
 
     if (state.botHistory.length === 0) {
-      if (banner) {
-        banner.style.display = 'block';
-        banner.innerHTML = `
-          <div class="bot-history-notice">
-            <strong>${escapeHtml(activeSource)} Signal History Ready</strong> — ${escapeHtml(data.message || 'No closed signals recorded yet.')}
-            ${!data.supabase_configured ? '<br><span style="font-size:11px;color:var(--text-dim);">Set <code>SUPABASE_URL</code> and <code>SUPABASE_SERVICE_ROLE_KEY</code> in Netlify Environment Variables to track &amp; resolve live SMC_ENGINE trades automatically.</span>' : ''}
-          </div>
-        `;
-      }
-      historyBody.innerHTML = `
-        <tr>
-          <td colspan="14" style="text-align:center;color:var(--text-dim);padding:20px;">
-            0 closed ${escapeHtml(activeSource)} trades in Supabase yet.
-          </td>
-        </tr>
-      `;
+      const setupHint = !data.supabase_configured
+        ? 'Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in Netlify Environment Variables to track & resolve live SMC_ENGINE trades automatically.'
+        : (data.message || 'No closed signals recorded within the past 48 hours.');
+      renderEmptyHistoryState(activeSource, setupHint);
       return;
     }
 
@@ -5191,6 +5278,10 @@ document.addEventListener('DOMContentLoaded', () => {
     initUserDrawingsUI();
 
     startHealthTickLoop();
+    startHistoryPruneLoop();
+    window.addEventListener('beforeunload', () => {
+      if (historyPruneTimerId) clearInterval(historyPruneTimerId);
+    });
     transitionFeedState('LOADING', { errorMessage: null });
 
     await Promise.all([

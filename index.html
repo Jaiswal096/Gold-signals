@@ -22,9 +22,11 @@
   <script src="./src/utils/timezone.js"></script>
   <script type="module">
     import * as dynamicRR from './src/utils/dynamicRR.mjs';
+    import * as pruneOlderSignals from './src/utils/pruneOlderSignals.mjs';
     import * as institutionalOrchestrator from './src/bots/institutional/institutionalOrchestrator.mjs';
     import * as cotPositioningBot from './src/bots/institutional/cotPositioningBot.mjs';
     window.GoldUsdDynamicRR = dynamicRR;
+    window.GoldUsdPruneOlderSignals = pruneOlderSignals;
     window.GoldUsdInstitutional = {
       ...institutionalOrchestrator,
       ...cotPositioningBot,
@@ -229,9 +231,9 @@
 
           <div class="signals-controls-right">
             <div class="bot-filter-group" id="feed-bot-filters" role="group" aria-label="Bot Layer Filter">
-              <button type="button" class="bot-filter-pill active" data-bot="ALL" title="Show Core + Institutional Sweep Signals">All Bots</button>
+              <button type="button" class="bot-filter-pill active" data-bot="ALL" title="Show Core + H-F-Signals sp Signals">All Bots</button>
               <button type="button" class="bot-filter-pill" data-bot="CORE" title="Core SMC, Price Action &amp; EMA Bots">Core Bots</button>
-              <button type="button" class="bot-filter-pill" data-bot="SWEEP" title="Institutional SL-Cluster Sweep &amp; Hybrid Setups">Institutional Sweep</button>
+              <button type="button" class="bot-filter-pill" data-bot="SWEEP" title="H-F-Signals sp Liquidity Sweep &amp; Confluence Setups">H-F-Signals sp</button>
               <button type="button" class="bot-filter-pill bot-filter-aplus" data-bot="A_PLUS" title="Strict Institutional Only (Score >= 65%, zero vetoes; A+ >= 80%)">A+ Only</button>
             </div>
 

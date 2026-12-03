@@ -13,6 +13,8 @@ const files = [
   'README.md',
   'src/utils/timezone.js',
   'src/utils/dynamicRR.mjs',
+  'src/utils/pruneOlderSignals.ts',
+  'src/utils/pruneOlderSignals.mjs',
   'src/bots/institutional/types.ts',
   'src/bots/institutional/liquiditySweepBot.mjs',
   'src/bots/institutional/auctionProfileBot.mjs',
