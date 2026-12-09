@@ -12,10 +12,10 @@ export function computeAuctionProfile(rawCandles = [], binsCount = 40) {
   if (candles.length === 0) return null;
 
   const latestMs = candles[candles.length - 1].time;
-  const todayStr = new Date(latestMs).toISOString().slice(0, 10);
+  const todayDayNum = Math.floor(latestMs / 86_400_000);
 
   // Anchor Session VWAP at 00:00 UTC of current UTC day (fallback to window if intraday < 4 bars)
-  const todayBars = candles.filter((c) => new Date(c.time).toISOString().slice(0, 10) === todayStr);
+  const todayBars = candles.filter((c) => Math.floor(c.time / 86_400_000) === todayDayNum);
   const vwapBars = todayBars.length >= 4 ? todayBars : candles;
 
   const hasTrueVolume = candles.some((c) => Number(c.volume) > 0);

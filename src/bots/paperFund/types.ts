@@ -156,3 +156,23 @@ export interface PaperFundSettings {
   governance_mode: GovernanceMode;
   auto_apply_tuning_overrides: boolean;
 }
+
+export interface ReplayConfig {
+  days: 30 | 60 | 90;
+  timeframe: "M15" | "H1";
+  startingBalance: number; // default 10000
+  baseRiskPct: number;     // default 1.0
+  governanceMode: "AUTONOMOUS" | "SUPERVISED_APPROVAL";
+  enableAutoRenewalLoop: boolean; // default true
+}
+
+export interface ReplayProgress {
+  currentBar: number;
+  totalBars: number;
+  percent: number;
+  simulatedDateIso: string;
+  activeCycleNumber: number;
+  blowUpsSoFar: number;
+  totalTradesSoFar: number;
+  currentEquity: number;
+}

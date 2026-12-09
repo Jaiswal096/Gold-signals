@@ -25,7 +25,8 @@ export function normalizeTimeSec(rawTime) {
 
 export function normalizeCandlesMs(rawCandles = []) {
   if (!Array.isArray(rawCandles)) return [];
-  return rawCandles
+  if (rawCandles._isNormalizedMs) return rawCandles;
+  const out = rawCandles
     .map((c) => {
       const open = Number(c?.open);
       const high = Number(c?.high);
@@ -43,6 +44,8 @@ export function normalizeCandlesMs(rawCandles = []) {
     })
     .filter(Boolean)
     .sort((a, b) => a.time - b.time);
+  Object.defineProperty(out, '_isNormalizedMs', { value: true, enumerable: false });
+  return out;
 }
 
 export function computeAtr14(candles, period = 14) {
@@ -70,18 +73,19 @@ export function computeAtr14(candles, period = 14) {
 /**
  * DST-safe London Gold Fix windows (10:15–10:45 & 14:45–15:15 Europe/London).
  */
+const LONDON_FIX_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/London',
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
 export function isLondonGoldFixWindow(dateInput = new Date()) {
   try {
     const dt = dateInput instanceof Date ? dateInput : new Date(dateInput);
     if (Number.isNaN(dt.getTime())) return false;
-    const fmt = new Intl.DateTimeFormat('en-GB', {
-      timeZone: 'Europe/London',
-      weekday: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-    const parts = Object.fromEntries(fmt.formatToParts(dt).map((p) => [p.type, p.value]));
+    const parts = Object.fromEntries(LONDON_FIX_FMT.formatToParts(dt).map((p) => [p.type, p.value]));
     if (parts.weekday === 'Sat' || parts.weekday === 'Sun') return false;
     const hh = Number(parts.hour) % 24;
     const mm = Number(parts.minute);
@@ -134,14 +138,13 @@ export function mapLiquidityPools(rawCandles, atrInput = null) {
     ? Number(atrInput)
     : computeAtr14(candles);
   const spot = candles[candles.length - 1].close;
-  const latestDt = new Date(candles[candles.length - 1].time);
-  const todayStr = latestDt.toISOString().slice(0, 10);
+  const todayDayNum = Math.floor(candles[candles.length - 1].time / 86_400_000);
 
-  let prevDayStr = null;
+  let prevDayNum = null;
   for (let i = candles.length - 1; i >= 0; i--) {
-    const dStr = new Date(candles[i].time).toISOString().slice(0, 10);
-    if (dStr < todayStr) {
-      prevDayStr = dStr;
+    const dNum = Math.floor(candles[i].time / 86_400_000);
+    if (dNum < todayDayNum) {
+      prevDayNum = dNum;
       break;
     }
   }
@@ -161,24 +164,24 @@ export function mapLiquidityPools(rawCandles, atrInput = null) {
   let ldnLo = Infinity;
   let ldnLoIdx = -1;
 
-  // Exclude the last candle when forming today's intraday pools only if needed? No, exclude last 3 bars
-  // for intraday session extreme anchors when the raid itself occurred in the last 3 bars, OR scan up to length - 3
-  // for session anchors if > 10 bars today so the sweep bar itself doesn't define and self-mask the session extreme.
-  const todayCount = candles.filter((c) => new Date(c.time).toISOString().slice(0, 10) === todayStr).length;
+  let todayCount = 0;
+  for (let i = candles.length - 1; i >= 0; i--) {
+    if (Math.floor(candles[i].time / 86_400_000) === todayDayNum) todayCount += 1;
+    else break;
+  }
   const intradayAnchorEnd = todayCount > 6 ? candles.length - 3 : candles.length;
 
   for (let i = 0; i < candles.length; i++) {
     const c = candles[i];
-    const dt = new Date(c.time);
-    const dStr = dt.toISOString().slice(0, 10);
-    const h = dt.getUTCHours();
+    const dNum = Math.floor(c.time / 86_400_000);
+    const h = Math.floor((c.time % 86_400_000) / 3_600_000);
 
-    if (prevDayStr && dStr === prevDayStr) {
+    if (prevDayNum !== null && dNum === prevDayNum) {
       if (c.high > pdh) { pdh = c.high; pdhIdx = i; }
       if (c.low < pdl) { pdl = c.low; pdlIdx = i; }
     }
 
-    if (dStr === todayStr && i < intradayAnchorEnd) {
+    if (dNum === todayDayNum && i < intradayAnchorEnd) {
       if (h >= 0 && h < 5) {
         if (c.high > asiaHi) { asiaHi = c.high; asiaHiIdx = i; }
         if (c.low < asiaLo) { asiaLo = c.low; asiaLoIdx = i; }

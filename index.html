@@ -29,6 +29,7 @@
     import * as paperStorage from './src/bots/paperFund/paperStorage.mjs';
     import * as strategyEvolutionEngine from './src/bots/paperFund/strategyEvolutionEngine.mjs';
     import * as paperExecutionEngine from './src/bots/paperFund/paperExecutionEngine.mjs';
+    import * as paperReplay from './src/bots/paperFund/replaySimulator.mjs';
     window.GoldUsdDynamicRR = dynamicRR;
     window.GoldUsdPruneOlderSignals = pruneOlderSignals;
     window.GoldUsdInstitutional = {
@@ -40,6 +41,7 @@
       ...paperStorage,
       ...strategyEvolutionEngine,
       ...paperExecutionEngine,
+      ...paperReplay,
     };
     window.dispatchEvent(new CustomEvent('goldusd:institutional-ready'));
     window.dispatchEvent(new CustomEvent('goldusd:paperfund-ready'));
@@ -1577,6 +1579,57 @@
         </div>
       </div>
 
+      <!-- 1B. Live 24/7 Fund vs 90-Day Replay Lab Mode Switcher -->
+      <div class="pf-lab-switcher-bar">
+        <div class="pf-lab-tabs" id="pf-lab-mode-switcher" role="tablist" aria-label="Paper Fund Operating Mode">
+          <button type="button" class="pf-lab-tab active" data-pf-lab="LIVE">
+            <i data-lucide="radio"></i> Live 24/7 Fund
+          </button>
+          <button type="button" class="pf-lab-tab" data-pf-lab="REPLAY">
+            <i data-lucide="history"></i> 90-Day Replay Lab
+            <span class="pf-lab-chip font-mono">ISOLATED SANDBOX</span>
+          </button>
+        </div>
+        <span class="pf-lab-hint font-mono" id="pf-lab-isolation-hint">Live 24/7 Fund connected (zero replay pollution)</span>
+      </div>
+
+      <!-- 1C. Isolated 90-Day Historical Replay Control Strip -->
+      <div class="glass-card pf-replay-card" id="pf-replay-control-card" style="display:none;">
+        <div class="pf-replay-top-row">
+          <div class="pf-replay-controls">
+            <div class="pf-ctrl-group" id="pf-replay-days-switcher" role="group" aria-label="Replay Window">
+              <button type="button" class="pf-ctrl-pill" data-rpl-days="30">30 Days</button>
+              <button type="button" class="pf-ctrl-pill" data-rpl-days="60">60 Days</button>
+              <button type="button" class="pf-ctrl-pill active" data-rpl-days="90">90 Days</button>
+            </div>
+
+            <div class="pf-ctrl-group" id="pf-replay-tf-switcher" role="group" aria-label="Bar Resolution">
+              <button type="button" class="pf-ctrl-pill active" data-rpl-tf="H1">H1 (Fast Full 90D)</button>
+              <button type="button" class="pf-ctrl-pill" data-rpl-tf="M15">M15 (Granular 60D)</button>
+            </div>
+
+            <div class="pf-ctrl-group" id="pf-replay-mode-switcher" role="group" aria-label="Replay Adaptation Mode">
+              <button type="button" class="pf-ctrl-pill pf-ctrl-auto active" data-rpl-mode="AUTONOMOUS">Autonomous Self-Adapting</button>
+              <button type="button" class="pf-ctrl-pill" data-rpl-mode="SUPERVISED_APPROVAL">Static (No Pruning Baseline)</button>
+            </div>
+          </div>
+
+          <div class="pf-replay-cta-row">
+            <span class="pf-replay-source-badge font-mono" id="pf-replay-source-badge" style="display:none;">READY</span>
+            <button type="button" class="btn btn-gold btn-sm" id="btn-pf-run-replay">
+              <i data-lucide="play"></i> Run 90-Day XAU/USD Replay
+            </button>
+          </div>
+        </div>
+
+        <div class="pf-replay-progress-wrap" id="pf-replay-progress-wrap" style="display:none;">
+          <div class="pf-replay-progress-meta font-mono" id="pf-replay-progress-text">Loading XAU/USD history...</div>
+          <div class="pf-replay-progress-track">
+            <div class="pf-replay-progress-fill" id="pf-replay-progress-fill" style="width:0%;"></div>
+          </div>
+        </div>
+      </div>
+
       <!-- 2. KPI Telemetry Strip (5 Responsive Cards) -->
       <div class="pf-kpi-grid" id="pf-kpi-grid">
         <div class="glass-card pf-kpi-card">
@@ -1680,6 +1733,12 @@
           </div>
           <div class="pf-proposals-list" id="pf-proposals-list">
             <div class="pf-empty-note">Collecting ≥ 20 closed trades per strategy for MFE/MAE &amp; session diagnostics.</div>
+          </div>
+          <div class="pf-replay-bridge-bar" id="pf-replay-bridge-bar" style="display:none;">
+            <span class="font-mono" id="pf-replay-bridge-meta">0 verified proposals (sample size ≥ 25)</span>
+            <button type="button" class="btn btn-gold btn-xs" id="btn-pf-send-replay-proposals">
+              <i data-lucide="send"></i> Send Verified Proposals to Live Approval Queue
+            </button>
           </div>
         </div>
 

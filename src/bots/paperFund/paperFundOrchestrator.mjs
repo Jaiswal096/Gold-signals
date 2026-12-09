@@ -225,6 +225,45 @@ export function handlePaperFundAction({
     return { ...st, proposals: nextProps, overrides: nextOverrides };
   }
 
+  if (action === 'IMPORT_REPLAY_PROPOSALS') {
+    const incoming = Array.isArray(payload.proposals) ? payload.proposals : [];
+    const verified = incoming.filter((p) => p && Number(p.sample_size) >= 25 && p.target_strategy_key && p.parameter_key);
+    if (verified.length === 0) return st;
+
+    const byId = new Map((st.proposals || []).map((p) => [p.id, p]));
+    for (const p of verified) {
+      const bridgeId = String(p.id).startsWith('REPLAY-') ? String(p.id) : `REPLAY-${p.id}`;
+      const existing = byId.get(bridgeId);
+      // Do not overwrite already manually approved/applied/rejected decisions in Live Fund
+      if (existing && ['APPROVED', 'AUTO_APPLIED', 'REJECTED'].includes(existing.status)) continue;
+
+      const summary = String(p.evidence_summary || '').includes('[90D Replay]')
+        ? p.evidence_summary
+        : `[90D Replay] ${p.evidence_summary || ''}`.trim();
+
+      byId.set(bridgeId, {
+        id: bridgeId,
+        target_strategy_key: String(p.target_strategy_key),
+        learning_type: p.learning_type || 'SUPERVISED_MFE_MAE',
+        severity: p.severity || 'MEDIUM',
+        sample_size: Number(p.sample_size),
+        evidence_summary: summary,
+        parameter_key: p.parameter_key,
+        current_value: p.current_value ?? null,
+        proposed_value: p.proposed_value,
+        expected_accuracy_lift_pct: Number(p.expected_accuracy_lift_pct || 0),
+        status: 'PENDING', // Always PENDING in Live Approval Queue — NEVER auto-mutates live bots
+        created_at: nowIso,
+        applied_at: null,
+      });
+    }
+
+    return {
+      ...st,
+      proposals: Array.from(byId.values()).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
+    };
+  }
+
   if (action === 'MANUAL_RESET_10K') {
     const sorted = [...st.cycles].sort((a, b) => Number(b.cycle_number) - Number(a.cycle_number));
     const active = sorted.find((c) => c.status === 'ACTIVE') || sorted[0];

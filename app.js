@@ -100,6 +100,10 @@ document.addEventListener('DOMContentLoaded', () => {
     institutionalContext: null,
     institutionalTelemetry: null,
     paperFundView: null,
+    pfLabViewMode: 'LIVE', // 'LIVE' | 'REPLAY'
+    paperReplayView: null,
+    pfReplayConfig: { days: 90, timeframe: 'H1', governanceMode: 'AUTONOMOUS' },
+    pfReplayRunning: false,
     pfJournalTab: 'OPEN',
     pfSelectedCycleNumber: null,
     pfFilterStrategy: 'ALL',
@@ -5332,12 +5336,191 @@ document.addEventListener('DOMContentLoaded', () => {
   let paperLocalStore = null;
   let paperServerBackend = null;
   let expandedGovKeys = new Set();
+  let pfReplayAbortCtrl = null;
 
   function getLocalPaperStore() {
     if (!paperLocalStore && window.GoldUsdPaperFund?.LocalPaperStore) {
       paperLocalStore = new window.GoldUsdPaperFund.LocalPaperStore();
     }
     return paperLocalStore;
+  }
+
+  function getActivePaperView() {
+    const pfApi = window.GoldUsdPaperFund;
+    if (state.pfLabViewMode === 'REPLAY') {
+      if (!state.paperReplayView && pfApi) {
+        const stored = pfApi.loadReplayState?.();
+        if (stored && Array.isArray(stored.cycles) && Array.isArray(stored.governance)) {
+          state.paperReplayView = stored;
+        } else {
+          const blank = pfApi.createInitialPaperFundState();
+          state.paperReplayView = {
+            ...pfApi.buildPaperFundUiPayload(blank, state.pfReplayConfig.days),
+            isReplay: true,
+            persistence_backend: 'replay_sandbox',
+            replayMeta: null,
+          };
+        }
+      }
+      return state.paperReplayView;
+    }
+
+    if (!state.paperFundView && pfApi) {
+      const store = getLocalPaperStore();
+      if (store) {
+        state.paperFundView = {
+          ...pfApi.buildPaperFundUiPayload(store.load()),
+          persistence_backend: 'local_storage',
+        };
+      }
+    }
+    return state.paperFundView;
+  }
+
+  function handleReplayScopedAction(action, payload = {}) {
+    const cur = state.paperReplayView;
+    const pfApi = window.GoldUsdPaperFund;
+    if (!cur || !pfApi) return;
+
+    const next = { ...cur };
+    const nowIso = new Date().toISOString();
+    if (action === 'SET_STRATEGY_OVERRIDE') {
+      const { strategyKey, manualOverride } = payload;
+      next.governance = (cur.governance || []).map((g) => (
+        g.strategy_key === strategyKey ? { ...g, manual_override: manualOverride, last_evaluated_at: nowIso } : g
+      ));
+    } else if (action === 'APPLY_PROPOSAL') {
+      next.proposals = (cur.proposals || []).map((p) => (
+        p.id === payload.proposalId ? { ...p, status: 'APPROVED', applied_at: nowIso } : p
+      ));
+    } else if (action === 'REJECT_PROPOSAL') {
+      next.proposals = (cur.proposals || []).map((p) => (
+        p.id === payload.proposalId ? { ...p, status: 'REJECTED' } : p
+      ));
+    } else if (action === 'ROLLBACK_PROPOSAL') {
+      next.proposals = (cur.proposals || []).map((p) => (
+        p.id === payload.proposalId ? { ...p, status: 'ROLLED_BACK', applied_at: null } : p
+      ));
+    }
+
+    state.paperReplayView = pfApi.saveReplayState ? pfApi.saveReplayState(next) : next;
+    renderPaperFundPage();
+  }
+
+  function updateReplayRunButtonUi(isRunning) {
+    const btn = document.getElementById('btn-pf-run-replay');
+    if (!btn) return;
+    if (isRunning) {
+      btn.classList.remove('btn-gold');
+      btn.classList.add('btn-outline');
+      btn.innerHTML = '<i data-lucide="square"></i> Stop Replay';
+    } else {
+      btn.classList.remove('btn-outline');
+      btn.classList.add('btn-gold');
+      btn.innerHTML = `<i data-lucide="play"></i> Run ${state.pfReplayConfig.days}-Day XAU/USD Replay`;
+    }
+    if (window.lucide) window.lucide.createIcons();
+  }
+
+  async function runLiveReplaySimulation() {
+    if (state.pfReplayRunning && pfReplayAbortCtrl) {
+      pfReplayAbortCtrl.abort();
+      pfReplayAbortCtrl = null;
+      state.pfReplayRunning = false;
+      updateReplayRunButtonUi(false);
+      showNotification('Replay aborted by user');
+      return;
+    }
+
+    const pfApi = window.GoldUsdPaperFund;
+    if (!pfApi?.runHistoricalReplay) return;
+
+    const cfg = state.pfReplayConfig || { days: 90, timeframe: 'H1', governanceMode: 'AUTONOMOUS' };
+    const ctrl = new AbortController();
+    pfReplayAbortCtrl = ctrl;
+    state.pfReplayRunning = true;
+    state.pfLabViewMode = 'REPLAY';
+    updateReplayRunButtonUi(true);
+
+    const progWrap = document.getElementById('pf-replay-progress-wrap');
+    const progText = document.getElementById('pf-replay-progress-text');
+    const progFill = document.getElementById('pf-replay-progress-fill');
+    if (progWrap) progWrap.style.display = 'block';
+    if (progFill) progFill.style.width = '4%';
+    if (progText) progText.textContent = `Fetching ${cfg.days}-day ${cfg.timeframe} XAU/USD candles...`;
+
+    try {
+      let candles = [];
+      let dataSource = 'SYNTHETIC_GOLD_REGIME';
+      let provider = 'Gold USD Deterministic Multi-Regime Fallback';
+
+      try {
+        const res = await fetch(`/api/paper-fund-history?days=${cfg.days}&tf=${cfg.timeframe}`, {
+          signal: AbortSignal.any ? AbortSignal.any([ctrl.signal, AbortSignal.timeout(12000)]) : ctrl.signal,
+        });
+        if (res.ok) {
+          const histJson = await res.json();
+          if (Array.isArray(histJson?.candles) && histJson.candles.length >= 220) {
+            candles = histJson.candles;
+            dataSource = histJson.dataSource || 'REAL_MARKET_HISTORY';
+            provider = histJson.provider || 'Market History';
+          }
+        }
+      } catch (_) {}
+
+      if (ctrl.signal.aborted) return;
+
+      if (candles.length < 220 && pfApi.generateDeterministicGoldHistory) {
+        const syn = pfApi.generateDeterministicGoldHistory({
+          days: cfg.days,
+          timeframe: cfg.timeframe,
+          basePrice: Number(state.goldPrice) > 1000 ? Number(state.goldPrice) : 3680,
+        });
+        candles = syn.candles;
+        dataSource = syn.dataSource;
+        provider = syn.provider;
+      }
+
+      const liveRisk = Number(state.paperFundView?.settings?.base_risk_pct ?? 1.0);
+      const replayRes = await pfApi.runHistoricalReplay({
+        candles,
+        config: {
+          days: cfg.days,
+          timeframe: cfg.timeframe,
+          startingBalance: 10000,
+          baseRiskPct: Number.isFinite(liveRisk) ? liveRisk : 1.0,
+          governanceMode: cfg.governanceMode,
+          enableAutoRenewalLoop: true,
+        },
+        dataSource,
+        provider,
+        signal: ctrl.signal,
+        onProgress: (p) => {
+          const simDay = Math.max(1, Math.min(cfg.days, Math.round((p.currentBar / Math.max(1, p.totalBars)) * cfg.days)));
+          if (progFill) progFill.style.width = `${p.percent}%`;
+          if (progText) {
+            progText.textContent = `Simulating Day ${simDay} / ${cfg.days} • Cycle #${p.activeCycleNumber} • ${p.blowUpsSoFar} Blow-Ups • ${p.totalTradesSoFar} Trades • Equity ${formatPrice(p.currentEquity)}`;
+          }
+        },
+      });
+
+      if (replayRes?.aborted || ctrl.signal.aborted) return;
+
+      state.paperReplayView = replayRes;
+      state.pfSelectedCycleNumber = replayRes.activeCycle?.cycle_number ?? 1;
+      state.pfFilterCycle = 'ALL';
+      renderPaperFundPage();
+      const durSec = ((replayRes.replayMeta?.durationMs || 0) / 1000).toFixed(2);
+      showNotification(`90-Day Replay complete in ${durSec}s (${replayRes.kpis?.closedSampleCount || 0} closed trades evaluated)`);
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        showNotification(`Replay interrupted: ${err?.message || 'Unknown error'}`);
+      }
+    } finally {
+      state.pfReplayRunning = false;
+      pfReplayAbortCtrl = null;
+      updateReplayRunButtonUi(false);
+    }
   }
 
   async function loadPaperFundFromApi(windowDays = null) {
@@ -5490,19 +5673,58 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function renderPaperFundPage() {
-    const view = state.paperFundView;
-    if (!view) {
-      const store = getLocalPaperStore();
-      const pfApi = window.GoldUsdPaperFund;
-      if (store && pfApi) {
-        const localSt = store.load();
-        state.paperFundView = {
-          ...pfApi.buildPaperFundUiPayload(localSt),
-          persistence_backend: 'local_storage',
-        };
+    const isReplay = state.pfLabViewMode === 'REPLAY';
+    const v = getActivePaperView();
+
+    document.querySelectorAll('#pf-lab-mode-switcher [data-pf-lab]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-pf-lab') === (isReplay ? 'REPLAY' : 'LIVE'));
+    });
+
+    const replayCard = document.getElementById('pf-replay-control-card');
+    if (replayCard) replayCard.style.display = isReplay ? 'block' : 'none';
+
+    const headerCtrls = document.querySelector('#tab-paper-fund .pf-header-controls');
+    if (headerCtrls) {
+      headerCtrls.style.opacity = isReplay ? '0.45' : '1';
+      headerCtrls.style.pointerEvents = isReplay ? 'none' : 'auto';
+    }
+
+    const labHint = document.getElementById('pf-lab-isolation-hint');
+    if (labHint) {
+      labHint.textContent = isReplay
+        ? 'Isolated Replay Sandbox active (localStorage goldusd_paper_replay_state — zero live DB mutation)'
+        : 'Live 24/7 Fund connected (zero replay pollution)';
+    }
+
+    if (isReplay) {
+      const rCfg = state.pfReplayConfig || { days: 90, timeframe: 'H1', governanceMode: 'AUTONOMOUS' };
+      document.querySelectorAll('#pf-replay-days-switcher [data-rpl-days]').forEach((b) => {
+        b.classList.toggle('active', Number(b.getAttribute('data-rpl-days')) === Number(rCfg.days));
+      });
+      document.querySelectorAll('#pf-replay-tf-switcher [data-rpl-tf]').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-rpl-tf') === rCfg.timeframe);
+      });
+      document.querySelectorAll('#pf-replay-mode-switcher [data-rpl-mode]').forEach((b) => {
+        b.classList.toggle('active', b.getAttribute('data-rpl-mode') === rCfg.governanceMode);
+      });
+      if (!state.pfReplayRunning) updateReplayRunButtonUi(false);
+
+      const srcBadge = document.getElementById('pf-replay-source-badge');
+      const rMeta = v?.replayMeta;
+      if (srcBadge) {
+        if (rMeta?.dataSource) {
+          srcBadge.style.display = 'inline-flex';
+          const isReal = rMeta.dataSource === 'REAL_MARKET_HISTORY';
+          srcBadge.className = `pf-replay-source-badge font-mono ${isReal ? 'is-real' : 'is-synthetic'}`;
+          srcBadge.textContent = isReal
+            ? `Real XAU/USD Market History (${rMeta.barsProcessed} bars)`
+            : `Synthetic Multi-Regime Replay (${rMeta.barsProcessed} bars)`;
+        } else {
+          srcBadge.style.display = 'none';
+        }
       }
     }
-    const v = state.paperFundView;
+
     if (!v) return;
 
     const setEl = (id, txt) => {
@@ -5514,15 +5736,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const kpi = v.kpis || {};
     const settings = v.settings || {};
 
-    setEl('pf-cycle-badge', `Cycle #${ac.cycle_number || 1} — ${ac.status || 'ACTIVE'}`);
+    setEl('pf-cycle-badge', `${isReplay ? 'Replay ' : ''}Cycle #${ac.cycle_number || 1} — ${ac.status || 'ACTIVE'}`);
     setEl('pf-blowup-counter', `${v.blowupCount || 0} Blow-Up${v.blowupCount === 1 ? '' : 's'}`);
     const storBadge = document.getElementById('pf-storage-badge');
     if (storBadge) {
-      storBadge.textContent = v.persistence_backend === 'supabase_relational'
-        ? 'SUPABASE SQL'
-        : v.persistence_backend === 'supabase_ohlcv_state_fallback'
-          ? 'SUPABASE CLOUD'
-          : 'LOCAL STORE';
+      storBadge.textContent = isReplay
+        ? 'REPLAY SANDBOX'
+        : v.persistence_backend === 'supabase_relational'
+          ? 'SUPABASE SQL'
+          : v.persistence_backend === 'supabase_ohlcv_state_fallback'
+            ? 'SUPABASE CLOUD'
+            : 'LOCAL STORE';
     }
 
     document.querySelectorAll('#pf-window-switcher [data-pf-window]').forEach((btn) => {
@@ -5660,10 +5884,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
       govBody.querySelectorAll('.pf-ov-select').forEach((sel) => {
         sel.addEventListener('change', () => {
-          dispatchPaperFundAction('SET_STRATEGY_OVERRIDE', {
+          const payload = {
             strategyKey: sel.getAttribute('data-strategy'),
             manualOverride: sel.value,
-          });
+          };
+          if (state.pfLabViewMode === 'REPLAY') handleReplayScopedAction('SET_STRATEGY_OVERRIDE', payload);
+          else dispatchPaperFundAction('SET_STRATEGY_OVERRIDE', payload);
         });
       });
     }
@@ -5674,14 +5900,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const propList = document.getElementById('pf-proposals-list');
     if (propList) {
       if (props.length === 0) {
-        propList.innerHTML = '<div class="pf-empty-note">Collecting ≥ 20 closed trades per strategy for MFE/MAE &amp; session diagnostics.</div>';
+        propList.innerHTML = isReplay
+          ? '<div class="pf-empty-note">Run the 90-Day Replay to generate verified MFE/MAE &amp; cluster proposals across simulated trades.</div>'
+          : '<div class="pf-empty-note">Collecting ≥ 20 closed trades per strategy for MFE/MAE &amp; session diagnostics.</div>';
       } else {
         propList.innerHTML = props.map((p) => {
           const isApplied = p.status === 'APPROVED' || p.status === 'AUTO_APPLIED';
           return `
             <div class="pf-prop-card">
               <div class="pf-prop-head">
-                <span class="font-mono" style="font-weight:700;font-size:11px;color:var(--gold-bright);">[${escapeHtml(p.severity)}] ${escapeHtml(p.target_strategy_key)} • ${escapeHtml(p.parameter_key)}</span>
+                <span class="font-mono" style="font-weight:700;font-size:11px;color:var(--gold-bright);">[${escapeHtml(p.severity)}] ${escapeHtml(p.target_strategy_key)} • ${escapeHtml(p.parameter_key)} (N=${Number(p.sample_size || 0)})</span>
                 <span class="badge-tag font-mono">${escapeHtml(p.status)} (+${p.expected_accuracy_lift_pct}%)</span>
               </div>
               <p class="pf-prop-evidence">${escapeHtml(p.evidence_summary)}</p>
@@ -5696,11 +5924,26 @@ document.addEventListener('DOMContentLoaded', () => {
 
         propList.querySelectorAll('[data-pf-prop-act]').forEach((btn) => {
           btn.addEventListener('click', () => {
-            dispatchPaperFundAction(btn.getAttribute('data-pf-prop-act'), {
-              proposalId: btn.getAttribute('data-pf-prop-id'),
-            });
+            const act = btn.getAttribute('data-pf-prop-act');
+            const payload = { proposalId: btn.getAttribute('data-pf-prop-id') };
+            if (state.pfLabViewMode === 'REPLAY') handleReplayScopedAction(act, payload);
+            else dispatchPaperFundAction(act, payload);
           });
         });
+      }
+    }
+
+    const bridgeBar = document.getElementById('pf-replay-bridge-bar');
+    const bridgeMeta = document.getElementById('pf-replay-bridge-meta');
+    if (bridgeBar) {
+      const verifiedProps = props.filter((p) => Number(p.sample_size || 0) >= 25);
+      if (isReplay && verifiedProps.length > 0) {
+        bridgeBar.style.display = 'flex';
+        if (bridgeMeta) {
+          bridgeMeta.textContent = `${verifiedProps.length} proposal${verifiedProps.length === 1 ? '' : 's'} verified (N ≥ 25) ready for Live Approval Queue`;
+        }
+      } else {
+        bridgeBar.style.display = 'none';
       }
     }
 
@@ -5845,6 +6088,53 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('select-pf-filter-outcome')?.addEventListener('change', (e) => {
       state.pfFilterOutcome = e.target.value;
       renderPaperFundPage();
+    });
+
+    // 90-Day Replay Lab Controls & Safe Live Bridge
+    document.querySelectorAll('#pf-lab-mode-switcher [data-pf-lab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextMode = btn.getAttribute('data-pf-lab') === 'REPLAY' ? 'REPLAY' : 'LIVE';
+        state.pfLabViewMode = nextMode;
+        state.pfSelectedCycleNumber = null;
+        state.pfFilterCycle = 'ALL';
+        renderPaperFundPage();
+      });
+    });
+
+    document.querySelectorAll('#pf-replay-days-switcher [data-rpl-days]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.pfReplayConfig.days = Number(btn.getAttribute('data-rpl-days')) || 90;
+        renderPaperFundPage();
+      });
+    });
+
+    document.querySelectorAll('#pf-replay-tf-switcher [data-rpl-tf]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.pfReplayConfig.timeframe = btn.getAttribute('data-rpl-tf') === 'M15' ? 'M15' : 'H1';
+        renderPaperFundPage();
+      });
+    });
+
+    document.querySelectorAll('#pf-replay-mode-switcher [data-rpl-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.pfReplayConfig.governanceMode =
+          btn.getAttribute('data-rpl-mode') === 'SUPERVISED_APPROVAL' ? 'SUPERVISED_APPROVAL' : 'AUTONOMOUS';
+        renderPaperFundPage();
+      });
+    });
+
+    document.getElementById('btn-pf-run-replay')?.addEventListener('click', () => {
+      runLiveReplaySimulation();
+    });
+
+    document.getElementById('btn-pf-send-replay-proposals')?.addEventListener('click', async () => {
+      const verified = (state.paperReplayView?.proposals || []).filter((p) => Number(p.sample_size || 0) >= 25);
+      if (verified.length === 0) {
+        showNotification('No replay proposals meet minimum 25-trade sample size yet');
+        return;
+      }
+      await dispatchPaperFundAction('IMPORT_REPLAY_PROPOSALS', { proposals: verified });
+      showNotification(`Sent ${verified.length} verified proposal(s) to Live Approval Queue as PENDING`);
     });
   }
 
