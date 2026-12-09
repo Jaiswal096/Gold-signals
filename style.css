@@ -7372,3 +7372,216 @@ body.tv-enlarged-lock #tab-terminal.tab-content.active {
   font-size: 11px;
   color: var(--text-secondary);
 }
+
+/* --- Reload-Safe 48h User Chart Position Overlay & History Drawer --- */
+.tv-pos-strip {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 14px;
+  background: rgba(11, 15, 23, 0.94);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.tv-pos-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tv-pos-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.tv-pos-title svg {
+  width: 13px;
+  height: 13px;
+}
+
+.tv-pos-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tv-pos-quick-btn.is-long {
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #6ee7b7;
+}
+
+.tv-pos-quick-btn.is-short {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.tv-pos-active-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tv-pos-empty {
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.tv-pos-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: rgba(17, 24, 39, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 11px;
+}
+
+.tv-pos-pill.is-long {
+  border-left: 3px solid #10b981;
+}
+
+.tv-pos-pill.is-short {
+  border-left: 3px solid #ef4444;
+}
+
+.tv-pos-dir {
+  font-weight: 800;
+  font-size: 10.5px;
+}
+
+.tv-pos-pill.is-long .tv-pos-dir {
+  color: #10b981;
+}
+
+.tv-pos-pill.is-short .tv-pos-dir {
+  color: #ef4444;
+}
+
+.tv-pos-levels {
+  color: var(--text-secondary);
+}
+
+.tv-pos-pnl {
+  font-weight: 700;
+}
+
+.tv-pos-ttl {
+  font-size: 10px;
+  color: var(--text-dim);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.tv-pos-act-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  cursor: pointer;
+}
+
+.tv-pos-act-btn:hover {
+  border-color: var(--gold-primary);
+  color: var(--gold-bright);
+}
+
+.tv-pos-act-btn.is-del:hover {
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+
+.sig-track-pos-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.sig-track-pos-btn.is-long {
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #34d399;
+}
+
+.sig-track-pos-btn.is-short {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #f87171;
+}
+
+.user-pos-history-drawer {
+  margin-top: 12px;
+  padding: 10px 14px;
+}
+
+.pos-history-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.pos-history-summary-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pos-history-toggle-hint {
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+.pos-history-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pos-hist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+}
+
+.pos-hist-row.is-open {
+  border-color: rgba(245, 194, 66, 0.35);
+}
+
+#app-toast.toast-error {
+  background: linear-gradient(135deg, #dc2626, #991b1b) !important;
+  color: #ffffff !important;
+  box-shadow: 0 8px 24px rgba(220, 38, 38, 0.45) !important;
+}

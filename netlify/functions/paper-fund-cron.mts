@@ -8,6 +8,7 @@
 
 import { SupabasePaperStore, fetchServerLiveInputsForPaperFund } from './lib/paper-supabase-store.mjs';
 import { runPaperFundTick } from '../../src/bots/paperFund/paperFundOrchestrator.mjs';
+import { cleanupExpiredUserPositions } from './user-positions.mts';
 
 export const config = {
   schedule: '*/5 * * * *',
@@ -20,6 +21,7 @@ export default async () => {
     const [{ state, backend }, liveInputs] = await Promise.all([
       store.load(),
       fetchServerLiveInputsForPaperFund(),
+      cleanupExpiredUserPositions().catch(() => null),
     ]);
 
     if (backend === 'unconfigured') {

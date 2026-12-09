@@ -115,6 +115,10 @@ document.addEventListener('DOMContentLoaded', () => {
     botMetrics: null,
     userDrawings: [],
     lwUserDrawingLines: [],
+    userPositions: [],
+    lwUserPosLines: [],
+    userDeviceId: null,
+    posStorageMode: null,
     detectedIpKey: null,
     newsEvents: [],
     persistKey: null,
@@ -624,7 +628,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (bar) bar.style.display = 'none';
   }
 
-  function showNotification(message) {
+  function showNotification(message, variant = 'default') {
     let toast = document.getElementById('app-toast');
     if (!toast) {
       toast = document.createElement('div');
@@ -635,10 +639,11 @@ document.addEventListener('DOMContentLoaded', () => {
         color: #090d16; padding: 12px 20px; border-radius: 8px;
         font-weight: 800; font-size: 13px;
         box-shadow: 0 8px 24px rgba(245,194,66,0.4);
-        z-index: 9999; transition: all 0.3s ease; max-width: 420px; line-height: 1.4;
+        z-index: 10005; transition: all 0.3s ease; max-width: 420px; line-height: 1.4;
       `;
       document.body.appendChild(toast);
     }
+    toast.classList.toggle('toast-error', variant === 'error');
     toast.textContent = message;
     toast.style.opacity = '1';
     toast.style.transform = 'translateY(0)';
@@ -774,6 +779,7 @@ document.addEventListener('DOMContentLoaded', () => {
     updateTopTickerUI(tickDir);
     updateMacroStreamUI();
     updateChartCandlesAndEMAs(data.candles, requestedTf, data.provider);
+    renderUserPositionsOverlay();
 
     if (state.coreLiveSignals.length > 0 || state.coreFutureSetups.length > 0) {
       applyInstitutionalOverlayToState().then(() => {
@@ -2090,6 +2096,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (els.barTech) els.barTech.style.width = `${((tech * 0.2) / contrib) * 92}%`;
 
     updateNewsBadges();
+    const heroTrackLbl = document.getElementById('btn-hero-track-label');
+    if (heroTrackLbl) {
+      heroTrackLbl.textContent = sig.direction === 'BUY' ? '▲ Track Long' : '▼ Track Short';
+    }
     if (window.lucide) window.lucide.createIcons();
   }
 
@@ -2151,6 +2161,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const isInstSweepStrat = sig.strategyKey === 'institutional_sl_sweep_reclaim';
     const pb = getPlaybookById(isInstSweepStrat ? 'ob_liquidity_sweep' : sig.strategyKey);
     const pbChipHtml = `<button type="button" class="sig-playbook-btn" data-open-playbook="${escapeHtml(pb.id)}" data-pb-tf="${escapeHtml(sig.timeframe)}" title="Open ${escapeHtml(pb.name)} Playbook">${escapeHtml(isInstSweepStrat ? 'H-F-Signals sp' : pb.shortName)} ↗</button>`;
+    const trackPosBtnHtml = `<button type="button" class="sig-track-pos-btn ${isBuy ? 'is-long' : 'is-short'}" data-track-signal="${escapeHtml(sig.id)}" title="Place &amp; persist 48h ${isBuy ? 'LONG' : 'SHORT'} position on chart">${isBuy ? '▲ Long' : '▼ Short'}</button>`;
     const botSourcePillHtml = sig.botSource === 'HYBRID_CONFLUENCE'
       ? '<span class="sig-bot-pill sig-bot-pill--hybrid" title="H-F-Signals sp + Core Bot Confluence">H-F-Signals sp <span class="sig-bot-sub">+ Core</span></span>'
       : sig.botSource === 'INSTITUTIONAL_SWEEP_BOT'
@@ -2223,7 +2234,7 @@ document.addEventListener('DOMContentLoaded', () => {
         </div>
 
         <div class="sig-footer">
-          <div class="sig-tags-row">${tagsHtml}${instBadgesHtml}${pbChipHtml}</div>
+          <div class="sig-tags-row">${tagsHtml}${instBadgesHtml}${pbChipHtml}${trackPosBtnHtml}</div>
           <span class="sig-time" title="${escapeHtml(formatTzTooltip(sig.createdAt))}">${escapeHtml(formatUtcTimestamp(sig.createdAt))}</span>
         </div>
 
@@ -2350,8 +2361,16 @@ document.addEventListener('DOMContentLoaded', () => {
         });
       });
 
+      // Place persistent 48h chart position directly from signal card
+      card.querySelectorAll('[data-track-signal]').forEach((trackBtn) => {
+        trackBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          placeUserPositionFromSignal(sig);
+        });
+      });
+
       card.addEventListener('click', (e) => {
-        if (e.target.closest('.sig-expand-btn') || e.target.closest('.sig-expanded-detail') || e.target.closest('.inst-audit-details') || e.target.closest('[data-switch-tf]') || e.target.closest('[data-open-playbook]')) return;
+        if (e.target.closest('.sig-expand-btn') || e.target.closest('.sig-expanded-detail') || e.target.closest('.inst-audit-details') || e.target.closest('[data-switch-tf]') || e.target.closest('[data-open-playbook]') || e.target.closest('[data-track-signal]')) return;
         document.querySelectorAll('#signal-feed-list .sig-item').forEach((el) => el.classList.remove('sig-active'));
         card.classList.add('sig-active');
         state.signal = sig;
@@ -2706,6 +2725,7 @@ document.addEventListener('DOMContentLoaded', () => {
     loadAndPruneCachedPastSignals();
     historyPruneTimerId = setInterval(() => {
       runLiveHistoryPruneCycle();
+      pruneAndRefreshUserPositionsClock();
     }, 60_000);
   }
 
@@ -2965,6 +2985,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     drawSMCOverlays();
     renderUserDrawingsOnChart();
+    renderUserPositionsOnLwChart();
     updateChartDataLabel(provider);
     if (state.lwChart) state.lwChart.timeScale().fitContent();
   }
@@ -5031,6 +5052,502 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
+     16D. 48-HOUR USER CHART POSITION PERSISTENCE (/api/user-positions)
+     Dual-key Device ID + SHA-256 IP Hash + Optimistic Cache + LW Chart Sync
+     ======================================================================== */
+  const USER_DEVICE_ID_LS_KEY = 'goldusd_device_id';
+  const USER_POSITIONS_CACHE_LS_KEY = 'goldusd_user_positions_cache';
+  const USER_POS_RETENTION_MS = 48 * 60 * 60 * 1000;
+
+  function readCookieValue(name) {
+    try {
+      const m = (document.cookie || '').match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+      return m ? decodeURIComponent(m[1]) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getClientDeviceId() {
+    if (state.userDeviceId && state.userDeviceId.length >= 8) return state.userDeviceId;
+    try {
+      const fromLs = localStorage.getItem(USER_DEVICE_ID_LS_KEY);
+      if (fromLs && fromLs.length >= 8) {
+        state.userDeviceId = fromLs;
+        return fromLs;
+      }
+    } catch (_) {}
+    const fromCookie = readCookieValue(USER_DEVICE_ID_LS_KEY);
+    if (fromCookie && fromCookie.length >= 8) {
+      state.userDeviceId = fromCookie;
+      return fromCookie;
+    }
+    return null;
+  }
+
+  function mirrorDeviceId(deviceId) {
+    if (!deviceId || String(deviceId).length < 8) return;
+    state.userDeviceId = String(deviceId);
+    try {
+      localStorage.setItem(USER_DEVICE_ID_LS_KEY, state.userDeviceId);
+    } catch (_) {}
+    const badge = document.getElementById('pos-device-badge');
+    if (badge) {
+      const modeLabel = state.posStorageMode === 'supabase_relational'
+        ? 'Supabase SQL'
+        : state.posStorageMode === 'supabase_ohlcv_fallback'
+          ? 'Supabase Sync'
+          : '48h Cache';
+      badge.textContent = `Device ${state.userDeviceId.slice(0, 8)} • ${modeLabel}`;
+    }
+  }
+
+  function pruneUserPositionsByUtcExpiry(list = [], nowMs = Date.now()) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((p) => {
+      if (!p) return false;
+      const exp = p.expires_at ? Date.parse(p.expires_at) : (p.opened_at ? Date.parse(p.opened_at) + USER_POS_RETENTION_MS : NaN);
+      return Number.isFinite(exp) && exp > nowMs;
+    });
+  }
+
+  function saveCachedUserPositions(list) {
+    const clean = pruneUserPositionsByUtcExpiry(list, Date.now());
+    try {
+      localStorage.setItem(USER_POSITIONS_CACHE_LS_KEY, JSON.stringify(clean));
+    } catch (_) {}
+    return clean;
+  }
+
+  function loadCachedUserPositions() {
+    try {
+      const raw = localStorage.getItem(USER_POSITIONS_CACHE_LS_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      const valid = pruneUserPositionsByUtcExpiry(parsed, Date.now());
+      if (valid.length !== (Array.isArray(parsed) ? parsed.length : 0)) {
+        saveCachedUserPositions(valid);
+      }
+      state.userPositions = valid;
+      return valid;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function formatRemaining48h(expiresIso, nowMs = Date.now()) {
+    const expMs = Date.parse(expiresIso || '');
+    if (!Number.isFinite(expMs)) return '48h TTL';
+    const remMs = Math.max(0, expMs - nowMs);
+    if (remMs <= 60_000) return '< 1m left';
+    const totalMin = Math.floor(remMs / 60_000);
+    const hrs = Math.floor(totalMin / 60);
+    const mins = totalMin % 60;
+    return `${hrs}h ${mins}m left`;
+  }
+
+  function computePositionLivePnl(pos, spotPrice = state.goldPrice) {
+    const entry = Number(pos.entry_price || 0);
+    const sl = pos.stop_loss != null ? Number(pos.stop_loss) : null;
+    const lots = Number(pos.lot_size || 0.01) || 0.01;
+    const refPrice = Number(spotPrice);
+    if (!Number.isFinite(entry) || entry <= 0 || !Number.isFinite(refPrice) || refPrice <= 0) {
+      return { valid: false, pnlUsd: 0, rMult: 0 };
+    }
+    const isLong = pos.direction === 'LONG';
+    const diffUsd = isLong ? (refPrice - entry) : (entry - refPrice);
+    const pnlUsd = Number((diffUsd * 100 * lots).toFixed(2));
+    const slDist = sl && sl > 0 ? Math.abs(entry - sl) : 0;
+    const rMult = slDist > 0 ? Number((diffUsd / slDist).toFixed(2)) : 0;
+    return { valid: true, pnlUsd, rMult };
+  }
+
+  function renderUserPositionsOnLwChart() {
+    const series = state.lwCandleSeries;
+    if (!series || !window.LightweightCharts) return;
+
+    (state.lwUserPosLines || []).forEach((line) => {
+      try { series.removePriceLine(line); } catch (_) {}
+    });
+    state.lwUserPosLines = [];
+
+    const openPositions = pruneUserPositionsByUtcExpiry(state.userPositions, Date.now())
+      .filter((p) => p.status === 'OPEN');
+
+    openPositions.forEach((p) => {
+      const isLong = p.direction === 'LONG';
+      const entry = Number(p.entry_price);
+      if (Number.isFinite(entry) && entry > 0) {
+        state.lwUserPosLines.push(series.createPriceLine({
+          price: entry,
+          color: isLong ? '#10b981' : '#ef4444',
+          lineWidth: 2,
+          lineStyle: window.LightweightCharts.LineStyle.Solid,
+          axisLabelVisible: true,
+          title: `MY ${p.direction} ${formatPrice(entry)}`,
+        }));
+      }
+      const sl = Number(p.stop_loss);
+      if (Number.isFinite(sl) && sl > 0) {
+        state.lwUserPosLines.push(series.createPriceLine({
+          price: sl,
+          color: '#f87171',
+          lineWidth: 1,
+          lineStyle: window.LightweightCharts.LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: `MY SL ${formatPrice(sl)}`,
+        }));
+      }
+      const tp1 = Number(p.tp1);
+      if (Number.isFinite(tp1) && tp1 > 0) {
+        state.lwUserPosLines.push(series.createPriceLine({
+          price: tp1,
+          color: '#34d399',
+          lineWidth: 1,
+          lineStyle: window.LightweightCharts.LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: `MY TP1 ${formatPrice(tp1)}`,
+        }));
+      }
+    });
+  }
+
+  function renderUserPositionsOverlay() {
+    const nowMs = Date.now();
+    const activeAll = pruneUserPositionsByUtcExpiry(state.userPositions, nowMs);
+    const openPositions = activeAll.filter((p) => p.status === 'OPEN');
+
+    const activeCntEl = document.getElementById('tv-pos-active-count');
+    if (activeCntEl) activeCntEl.textContent = String(openPositions.length);
+
+    const activeListEl = document.getElementById('tv-pos-active-list');
+    if (activeListEl) {
+      if (openPositions.length === 0) {
+        activeListEl.innerHTML = '<span class="tv-pos-empty font-mono">No open chart positions. Click &quot;▲ Long / ▼ Short&quot; on any signal or above to track with 48h Supabase persistence.</span>';
+      } else {
+        activeListEl.innerHTML = openPositions.map((p) => {
+          const isLong = p.direction === 'LONG';
+          const pnl = computePositionLivePnl(p);
+          const pnlCls = pnl.pnlUsd >= 0 ? 'text-emerald' : 'text-ruby';
+          const pnlText = pnl.valid
+            ? `${pnl.pnlUsd >= 0 ? '+' : ''}$${pnl.pnlUsd.toFixed(2)} (${pnl.rMult >= 0 ? '+' : ''}${pnl.rMult.toFixed(2)}R)`
+            : 'Syncing spot...';
+          const remStr = formatRemaining48h(p.expires_at, nowMs);
+          return `
+            <div class="tv-pos-pill ${isLong ? 'is-long' : 'is-short'} font-mono">
+              <span class="tv-pos-dir">${escapeHtml(p.direction)}</span>
+              <span>${escapeHtml(p.symbol || 'XAU/USD')} ${escapeHtml(p.timeframe || 'M5')}</span>
+              <span class="tv-pos-levels">Entry ${formatPrice(p.entry_price)}${p.stop_loss ? ` • SL ${formatPrice(p.stop_loss)}` : ''}${p.tp1 ? ` • TP1 ${formatPrice(p.tp1)}` : ''}</span>
+              <span class="tv-pos-pnl ${pnlCls}">${escapeHtml(pnlText)}</span>
+              <span class="tv-pos-ttl">${escapeHtml(remStr)}</span>
+              <button type="button" class="tv-pos-act-btn" data-pos-close="${escapeHtml(p.id)}" title="Close Position (Keep in 48h History)">Close</button>
+              <button type="button" class="tv-pos-act-btn is-del" data-pos-del="${escapeHtml(p.id)}" title="Remove Position">✕</button>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    const histCntEl = document.getElementById('pos-history-count');
+    if (histCntEl) histCntEl.textContent = String(activeAll.length);
+
+    const histListEl = document.getElementById('pos-history-list');
+    if (histListEl) {
+      if (activeAll.length === 0) {
+        histListEl.innerHTML = '<div class="pf-empty-note">No chart positions placed in the last 48 hours.</div>';
+      } else {
+        histListEl.innerHTML = activeAll.map((p) => {
+          const isOpen = p.status === 'OPEN';
+          const isLong = p.direction === 'LONG';
+          const pnl = isOpen ? computePositionLivePnl(p) : { valid: false, pnlUsd: 0, rMult: 0 };
+          const timeLocal = formatLocalTimestamp(p.opened_at);
+          const timeTip = formatTzTooltip(p.opened_at);
+          const remStr = formatRemaining48h(p.expires_at, nowMs);
+          return `
+            <div class="pos-hist-row ${isOpen ? 'is-open' : ''} font-mono">
+              <div>
+                <span class="${isLong ? 'text-emerald' : 'text-ruby'}" style="font-weight:800;">${escapeHtml(p.direction)}</span>
+                <strong>${escapeHtml(p.symbol || 'XAU/USD')}</strong>
+                <span class="badge-tag">${escapeHtml(p.timeframe || 'M5')}</span>
+                ${p.strategy_name ? `<span style="color:var(--text-dim);">• ${escapeHtml(p.strategy_name)}</span>` : ''}
+                <span title="${escapeHtml(timeTip)}" style="color:var(--text-dim);margin-left:6px;">${escapeHtml(timeLocal)}</span>
+              </div>
+              <div style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;">
+                <span>Entry ${formatPrice(p.entry_price)}${p.stop_loss ? ` / SL ${formatPrice(p.stop_loss)}` : ''}${p.tp1 ? ` / TP1 ${formatPrice(p.tp1)}` : ''}</span>
+                ${isOpen && pnl.valid ? `<span class="${pnl.pnlUsd >= 0 ? 'text-emerald' : 'text-ruby'}">${pnl.pnlUsd >= 0 ? '+' : ''}$${pnl.pnlUsd.toFixed(2)} (${pnl.rMult >= 0 ? '+' : ''}${pnl.rMult.toFixed(2)}R)</span>` : ''}
+                <span class="badge-tag">${escapeHtml(p.status)}</span>
+                <span class="tv-pos-ttl" title="Remaining until automatic 48h UTC Supabase deletion">${escapeHtml(remStr)}</span>
+                ${isOpen ? `<button type="button" class="tv-pos-act-btn" data-pos-close="${escapeHtml(p.id)}">Close</button>` : ''}
+                <button type="button" class="tv-pos-act-btn is-del" data-pos-del="${escapeHtml(p.id)}">Remove</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    document.querySelectorAll('[data-pos-close]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-pos-close');
+        if (id) closeUserPosition(id);
+      });
+    });
+    document.querySelectorAll('[data-pos-del]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-pos-del');
+        if (id) deleteUserPosition(id);
+      });
+    });
+
+    if (state.userDeviceId) mirrorDeviceId(state.userDeviceId);
+    renderUserPositionsOnLwChart();
+  }
+
+  function pruneAndRefreshUserPositionsClock() {
+    const beforeLen = state.userPositions.length;
+    const fresh = pruneUserPositionsByUtcExpiry(state.userPositions, Date.now());
+    if (fresh.length !== beforeLen) {
+      state.userPositions = fresh;
+      saveCachedUserPositions(fresh);
+    }
+    if (fresh.length > 0 || beforeLen > 0) {
+      renderUserPositionsOverlay();
+    }
+  }
+
+  async function hydrateUserPositionsFromServer() {
+    try {
+      const devId = getClientDeviceId();
+      const headers = devId ? { 'x-device-id': devId } : {};
+      const res = await fetch('/api/user-positions', {
+        headers,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return null;
+      const json = await res.json();
+      if (json.storage_mode) state.posStorageMode = json.storage_mode;
+      if (json.deviceId) mirrorDeviceId(json.deviceId);
+      if (Array.isArray(json.positions)) {
+        const pendingOptimistic = state.userPositions.filter((p) => p._optimistic);
+        const merged = [
+          ...pendingOptimistic,
+          ...pruneUserPositionsByUtcExpiry(json.positions, Date.now()),
+        ];
+        state.userPositions = merged;
+        saveCachedUserPositions(merged);
+        renderUserPositionsOverlay();
+      }
+      return json;
+    } catch (err) {
+      console.warn('[Gold USD] hydrateUserPositionsFromServer deferred:', err?.message || err);
+      return null;
+    }
+  }
+
+  async function placeUserChartPosition(posInput) {
+    const rawDir = String(posInput?.direction || '').trim().toUpperCase();
+    const direction = (rawDir === 'BUY' || rawDir === 'LONG') ? 'LONG' : (rawDir === 'SELL' || rawDir === 'SHORT') ? 'SHORT' : null;
+    const entry = Number(posInput?.entry_price ?? posInput?.entry);
+    if (!direction || !Number.isFinite(entry) || entry <= 0) {
+      showNotification('Invalid entry price or direction for chart position.', 'error');
+      return null;
+    }
+
+    const optId = `opt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const nowIso = new Date().toISOString();
+    const expIso = new Date(Date.now() + USER_POS_RETENTION_MS).toISOString();
+    const devId = getClientDeviceId();
+
+    const optimisticPos = {
+      id: optId,
+      device_id: devId || 'pending',
+      signal_id: posInput.signal_id || null,
+      symbol: posInput.symbol || 'XAU/USD',
+      timeframe: String(posInput.timeframe || state.timeframe || 'M5').toUpperCase(),
+      direction,
+      status: 'OPEN',
+      entry_price: Number(entry.toFixed(2)),
+      stop_loss: posInput.stop_loss != null ? Number(Number(posInput.stop_loss).toFixed(2)) : null,
+      tp1: posInput.tp1 != null ? Number(Number(posInput.tp1).toFixed(2)) : null,
+      tp2: posInput.tp2 != null ? Number(Number(posInput.tp2).toFixed(2)) : null,
+      tp3: posInput.tp3 != null ? Number(Number(posInput.tp3).toFixed(2)) : null,
+      lot_size: Number(posInput.lot_size || 0.01),
+      strategy_name: posInput.strategy_name || null,
+      opened_at: nowIso,
+      expires_at: expIso,
+      closed_at: null,
+      _optimistic: true,
+    };
+
+    // 1. Optimistically render immediately on chart overlay
+    state.userPositions = [optimisticPos, ...state.userPositions];
+    saveCachedUserPositions(state.userPositions);
+    renderUserPositionsOverlay();
+
+    try {
+      const headers = { 'Content-Type': 'application/json', ...(devId ? { 'x-device-id': devId } : {}) };
+      const res = await fetch('/api/user-positions', {
+        method: 'POST',
+        headers,
+        cache: 'no-store',
+        body: JSON.stringify({
+          direction: optimisticPos.direction,
+          entry_price: optimisticPos.entry_price,
+          stop_loss: optimisticPos.stop_loss,
+          tp1: optimisticPos.tp1,
+          tp2: optimisticPos.tp2,
+          tp3: optimisticPos.tp3,
+          lot_size: optimisticPos.lot_size,
+          signal_id: optimisticPos.signal_id,
+          symbol: optimisticPos.symbol,
+          timeframe: optimisticPos.timeframe,
+          strategy_name: optimisticPos.strategy_name,
+        }),
+        signal: AbortSignal.timeout(6000),
+      });
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok || !json?.position) {
+        throw new Error(json?.error || `HTTP ${res.status}`);
+      }
+
+      if (json.storage_mode) state.posStorageMode = json.storage_mode;
+      if (json.deviceId) mirrorDeviceId(json.deviceId);
+      const saved = json.position;
+      state.userPositions = state.userPositions.map((p) => (p.id === optId ? saved : p));
+      saveCachedUserPositions(state.userPositions);
+      renderUserPositionsOverlay();
+      showNotification(`Pinned ${saved.direction} @ ${formatPrice(saved.entry_price)} to chart (48h Supabase persistence)`);
+      return saved;
+    } catch (err) {
+      // Roll back failed optimistic position and display visible RED error toast (never fail silently)
+      state.userPositions = state.userPositions.filter((p) => p.id !== optId);
+      saveCachedUserPositions(state.userPositions);
+      renderUserPositionsOverlay();
+      showNotification(`Failed to persist chart position: ${err?.message || 'Network error'}`, 'error');
+      return null;
+    }
+  }
+
+  function placeUserPositionFromSignal(sig) {
+    if (!sig) {
+      showNotification('Select or wait for an active signal first.', 'error');
+      return Promise.resolve(null);
+    }
+    return placeUserChartPosition({
+      direction: sig.direction,
+      entry_price: sig.entry,
+      stop_loss: sig.stopLoss,
+      tp1: sig.takeProfits?.[0]?.price ?? null,
+      tp2: sig.takeProfits?.[1]?.price ?? null,
+      tp3: sig.takeProfits?.[2]?.price ?? null,
+      lot_size: 0.01,
+      signal_id: sig.id,
+      symbol: sig.symbol || 'XAU/USD',
+      timeframe: sig.timeframe || state.timeframe,
+      strategy_name: sig.strategyKey || sig.strategy || sig.confluences?.smc?.structure || 'Signal',
+    });
+  }
+
+  async function closeUserPosition(id) {
+    const prevList = [...state.userPositions];
+    const nowIso = new Date().toISOString();
+    state.userPositions = state.userPositions.map((p) => (
+      p.id === id ? { ...p, status: 'CLOSED_MANUAL', closed_at: nowIso } : p
+    ));
+    saveCachedUserPositions(state.userPositions);
+    renderUserPositionsOverlay();
+
+    if (String(id).startsWith('opt_')) return;
+    try {
+      const devId = getClientDeviceId();
+      const headers = { 'Content-Type': 'application/json', ...(devId ? { 'x-device-id': devId } : {}) };
+      const res = await fetch('/api/user-positions', {
+        method: 'PATCH',
+        headers,
+        cache: 'no-store',
+        body: JSON.stringify({ id, status: 'CLOSED_MANUAL', closed_at: nowIso }),
+        signal: AbortSignal.timeout(5000),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+      showNotification('Position closed & retained in 48h history.');
+    } catch (err) {
+      state.userPositions = prevList;
+      saveCachedUserPositions(prevList);
+      renderUserPositionsOverlay();
+      showNotification(`Failed to close position: ${err?.message || 'Error'}`, 'error');
+    }
+  }
+
+  async function deleteUserPosition(id) {
+    const prevList = [...state.userPositions];
+    state.userPositions = state.userPositions.filter((p) => p.id !== id);
+    saveCachedUserPositions(state.userPositions);
+    renderUserPositionsOverlay();
+
+    if (String(id).startsWith('opt_')) return;
+    try {
+      const devId = getClientDeviceId();
+      const headers = devId ? { 'x-device-id': devId } : {};
+      const res = await fetch(`/api/user-positions?id=${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(5000),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json?.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+      showNotification('Position removed from chart.');
+    } catch (err) {
+      state.userPositions = prevList;
+      saveCachedUserPositions(prevList);
+      renderUserPositionsOverlay();
+      showNotification(`Failed to remove position: ${err?.message || 'Error'}`, 'error');
+    }
+  }
+
+  function initUserPositionsUI() {
+    getClientDeviceId();
+    loadCachedUserPositions();
+    renderUserPositionsOverlay();
+
+    const placeQuickSpot = (dir) => {
+      const spot = Number(state.goldPrice);
+      if (!Number.isFinite(spot) || spot <= 0) {
+        showNotification('Wait for live XAU/USD spot price before placing a quick position.', 'error');
+        return;
+      }
+      const isLong = dir === 'LONG';
+      placeUserChartPosition({
+        direction: dir,
+        entry_price: spot,
+        stop_loss: Number((isLong ? spot - 5.0 : spot + 5.0).toFixed(2)),
+        tp1: Number((isLong ? spot + 12.0 : spot - 12.0).toFixed(2)),
+        lot_size: 0.01,
+        symbol: 'XAU/USD',
+        timeframe: state.timeframe || 'M5',
+        strategy_name: `Spot Quick ${dir}`,
+      });
+    };
+
+    document.getElementById('btn-pos-quick-long')?.addEventListener('click', () => placeQuickSpot('LONG'));
+    document.getElementById('btn-pos-quick-short')?.addEventListener('click', () => placeQuickSpot('SHORT'));
+    document.getElementById('btn-hero-track-pos')?.addEventListener('click', () => {
+      placeUserPositionFromSignal(state.signal || state.futureSetups[0]);
+    });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        hydrateUserPositionsFromServer();
+      }
+    });
+  }
+
+  /* ========================================================================
      16B. HEADER TIMEZONE SWITCHER, CLOCK & /api/geo HYBRID RESOLVER
      ======================================================================== */
   function updateHeaderClockUI() {
@@ -5063,6 +5580,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     updateHeroSignalUI();
     renderBotHistoryRows(lastBotHistoryRows);
+    renderUserPositionsOverlay();
     if (state.paperFundView) renderPaperFundPage();
     updateKillzoneDisplay();
     updateSilverBulletWindows();
@@ -6163,6 +6681,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initBlueprintApiExplorer();
     initActionButtons();
     initUserDrawingsUI();
+    initUserPositionsUI();
     initPaperFundControls();
 
     startHealthTickLoop();
@@ -6178,6 +6697,7 @@ document.addEventListener('DOMContentLoaded', () => {
       fetchInstitutionalContext(),
       fetchBotHistory(),
       loadDrawingsFromBackend(),
+      hydrateUserPositionsFromServer(),
       loadPaperFundFromApi(),
     ]);
 

@@ -330,6 +330,26 @@
               </button>
             </div>
           </div>
+          <!-- Reload-Safe App-Managed Chart Position Strip (Visible in Normal & Fullscreen, survives TradingView iframe reloads) -->
+          <div class="tv-pos-strip" id="tv-user-positions-strip">
+            <div class="tv-pos-strip-head">
+              <span class="tv-pos-title font-mono">
+                <i data-lucide="crosshair" class="text-gold"></i>
+                <span>Active Positions (<span id="tv-pos-active-count">0</span>)</span>
+              </span>
+              <div class="tv-pos-quick-actions">
+                <button type="button" class="btn btn-outline btn-xs tv-pos-quick-btn is-long" id="btn-pos-quick-long" title="Track New LONG @ Live Spot (48h Supabase Retention)">
+                  + Long @ Spot
+                </button>
+                <button type="button" class="btn btn-outline btn-xs tv-pos-quick-btn is-short" id="btn-pos-quick-short" title="Track New SHORT @ Live Spot (48h Supabase Retention)">
+                  + Short @ Spot
+                </button>
+              </div>
+            </div>
+            <div class="tv-pos-active-list" id="tv-pos-active-list">
+              <span class="tv-pos-empty font-mono">No open chart positions. Click &quot;+ Long / Short&quot; on any signal or above to track with 48h Supabase persistence.</span>
+            </div>
+          </div>
           <div class="tv-chart-viewport" id="tradingview-widget-container">
             <div id="tradingview_chart_embed" class="tv-embed-box"></div>
             <script type="text/javascript" src="https://s3.tradingview.com/tv.js"></script>
@@ -484,6 +504,21 @@
             </div>
           </div>
         </div>
+
+        <!-- COLLAPSIBLE 48-HOUR USER CHART POSITION HISTORY DRAWER -->
+        <details class="user-pos-history-drawer glass-card" id="user-pos-history-drawer">
+          <summary class="pos-history-summary">
+            <div class="pos-history-summary-left">
+              <i data-lucide="clock" class="text-gold"></i>
+              <span>48-Hour Chart Position History (<span id="pos-history-count">0</span>)</span>
+              <span class="badge-tag font-mono" id="pos-device-badge">Syncing Device ID...</span>
+            </div>
+            <span class="font-mono pos-history-toggle-hint">▼ Expand History &amp; Remaining TTL</span>
+          </summary>
+          <div class="pos-history-body" id="pos-history-list">
+            <div class="pf-empty-note">No chart positions placed in the last 48 hours.</div>
+          </div>
+        </details>
       </section>
 
       <!-- 4. TERTIARY SECTION (BELOW CHART): HISTORICAL / PAST SIGNALS LOG -->
@@ -663,6 +698,7 @@
             <div class="footer-actions">
               <span class="news-2h-badge" id="hero-news-badge" style="display:none;"><i
                   data-lucide="alert-triangle"></i> RED NEWS &lt;2h</span>
+              <button class="btn btn-sm btn-outline" id="btn-hero-track-pos"><i data-lucide="crosshair"></i> <span id="btn-hero-track-label">Track on Chart</span></button>
               <button class="btn btn-sm btn-outline" id="btn-copy-signal"><i data-lucide="copy"></i> Copy
                 Signal</button>
               <button class="btn btn-sm btn-gold" id="btn-open-calc"><i data-lucide="calculator"></i> Position
