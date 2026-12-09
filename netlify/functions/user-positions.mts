@@ -1,18 +1,17 @@
 /**
  * Netlify Function v2: /api/user-positions
  * Dual-Key Device Recognition (Persistent `device_id` cookie/header + Normalized SHA-256 `ip_hash`)
- * with strict 48-hour UTC TTL auto-cleanup against `public.user_chart_positions`
- * (and automatic pre-migration fail-open fallback in Supabase `ohlcv_cache`).
+ * with strict 48-hour UTC TTL auto-cleanup against `public.user_chart_positions`.
+ * Uses `@supabase/supabase-js` admin client with server secret key (`BYPASSRLS`)
+ * and zero client Authorization header passthrough. Never swallows DB errors.
  */
 
 import crypto from 'node:crypto';
 import type { Config, Context } from '@netlify/functions';
-import { getSupabaseConfig, sbFetch } from './lib/supabase.mjs';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 export const FORTY_EIGHT_HOURS_MS = 48 * 60 * 60 * 1000;
 const DEVICE_COOKIE_NAME = 'goldusd_device_id';
-const FALLBACK_CACHE_KEY = 'USER_CHART_POSITIONS_STORE_V1';
-const VALID_DIRECTIONS = new Set(['LONG', 'SHORT']);
 const VALID_STATUSES = new Set(['OPEN', 'CLOSED_TP', 'CLOSED_SL', 'CLOSED_MANUAL']);
 const DEVICE_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 
@@ -25,6 +24,39 @@ function buildHeaders(extra: Record<string, string> = {}) {
     'CDN-Cache-Control': 'no-store',
     ...extra,
   };
+}
+
+export function getAdminSupabaseEnvMeta() {
+  const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const secretKey = (process.env.SUPABASE_SECRET_KEY || '').trim();
+  const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const key = secretKey || serviceRoleKey;
+  const keyEnvRead = secretKey ? 'SUPABASE_SECRET_KEY' : (serviceRoleKey ? 'SUPABASE_SERVICE_ROLE_KEY' : null);
+  return {
+    configured: Boolean(/^https?:\/\/.+/i.test(url) && key && !key.includes('your_supabase')),
+    url,
+    key,
+    envNamesRead: ['SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'SUPABASE_SERVICE_ROLE_KEY'],
+    activeKeyEnv: keyEnvRead,
+  };
+}
+
+function getAdminSupabaseClient(): { client: SupabaseClient | null; meta: ReturnType<typeof getAdminSupabaseEnvMeta> } {
+  const meta = getAdminSupabaseEnvMeta();
+  if (!meta.configured) return { client: null, meta };
+
+  // Server-only admin client: never forwards client Authorization header; bypasses RLS cleanly
+  const client = createClient(meta.url, meta.key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+    global: {
+      fetch: (...args) => globalThis.fetch(...args),
+    },
+  });
+  return { client, meta };
 }
 
 function parseCookieHeader(cookieStr: string | null): Record<string, string> {
@@ -43,7 +75,6 @@ function parseCookieHeader(cookieStr: string | null): Record<string, string> {
 export function normalizeClientIp(rawIp: string | null | undefined): string {
   let token = String(rawIp || '').split(',')[0].trim();
   if (!token) return '127.0.0.1';
-  // Strip IPv6 bracket port e.g. [::1]:8080 or IPv4 port 1.2.3.4:5678
   if (token.startsWith('[')) {
     const closeIdx = token.indexOf(']');
     if (closeIdx > 1) token = token.slice(1, closeIdx);
@@ -91,7 +122,6 @@ export function resolveDualIdentity(req: Request, context?: Context) {
 
   const ipHash = computeIpHash(rawIp);
 
-  // Always issue/refresh 30-day Lax cookie so device_id survives tab close & IP rotation
   if (context?.cookies?.set) {
     try {
       context.cookies.set({
@@ -108,71 +138,29 @@ export function resolveDualIdentity(req: Request, context?: Context) {
   return { deviceId, ipHash, isNewDevice, setCookieHeader };
 }
 
-function isMissingRelationError(res: any): boolean {
-  if (!res || res.ok) return false;
-  const errStr = String(res.error || res.data?.message || '').toLowerCase();
-  const codeStr = String(res.data?.code || '').toLowerCase();
-  return (
-    res.status === 404 ||
-    codeStr === '42p01' ||
-    codeStr === 'pgrst205' ||
-    errStr.includes('user_chart_positions') && (errStr.includes('does not exist') || errStr.includes('schema cache'))
-  );
-}
-
-async function loadFallbackPositions(): Promise<any[]> {
-  const res = await sbFetch(`ohlcv_cache?cache_key=eq.${FALLBACK_CACHE_KEY}&select=macro_json&limit=1`, { timeoutMs: 3500 });
-  if (res.ok && Array.isArray(res.data) && Array.isArray(res.data[0]?.macro_json?.positions)) {
-    return res.data[0].macro_json.positions;
-  }
-  return [];
-}
-
-async function saveFallbackPositions(positions: any[]): Promise<boolean> {
-  const res = await sbFetch('ohlcv_cache?on_conflict=cache_key', {
-    method: 'POST',
-    headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-    body: {
-      cache_key: FALLBACK_CACHE_KEY,
-      spot_price: 0,
-      provider: 'UserPositionsFallbackV1',
-      candles_json: [],
-      macro_json: { positions: positions.slice(0, 500) },
-      fetched_at: new Date().toISOString(),
-    },
-    timeoutMs: 3500,
-  });
-  return res.ok;
-}
-
 /**
  * Deletes ONLY rows strictly expired past their UTC 48h `expires_at` deadline.
  * Rows with `expires_at > NOW()` are NEVER deleted.
  */
 export async function cleanupExpiredUserPositions(nowMs: number = Date.now()) {
-  const cfg = getSupabaseConfig();
-  if (!cfg.configured) return { ok: false, configured: false };
+  const { client } = getAdminSupabaseClient();
+  if (!client) return { ok: false, configured: false };
   const nowIso = new Date(nowMs).toISOString();
+  const { error } = await client
+    .from('user_chart_positions')
+    .delete()
+    .lt('expires_at', nowIso);
 
-  const relDel = await sbFetch(`user_chart_positions?expires_at=lt.${encodeURIComponent(nowIso)}`, {
-    method: 'DELETE',
-    headers: { Prefer: 'return=minimal' },
-    timeoutMs: 3000,
-  });
-
-  if (!relDel.ok && isMissingRelationError(relDel)) {
-    const existing = await loadFallbackPositions();
-    const active = existing.filter((p) => {
-      const exp = Date.parse(p?.expires_at || '');
-      return Number.isFinite(exp) && exp > nowMs;
+  if (error) {
+    console.error('[user-positions cleanup error]', {
+      message: error.message,
+      code: error.code,
+      details: error.details,
+      hint: error.hint,
     });
-    if (active.length !== existing.length) {
-      await saveFallbackPositions(active);
-    }
-    return { ok: true, mode: 'supabase_ohlcv_fallback', purgedCount: existing.length - active.length };
+    return { ok: false, error: error.message, code: error.code ?? null };
   }
-
-  return { ok: relDel.ok, mode: 'supabase_relational', cutoffIso: nowIso };
+  return { ok: true, cutoffIso: nowIso };
 }
 
 function normalizePositionDirection(raw: unknown): 'LONG' | 'SHORT' | null {
@@ -188,6 +176,25 @@ function normalizeOptionalNum(raw: unknown): number | null {
   return Number.isFinite(n) && n > 0 ? Number(n.toFixed(2)) : null;
 }
 
+function dbErrorResponse(op: string, error: any, deviceId: string, headers: Record<string, string>) {
+  console.error(`[user-positions ${op} Supabase error]`, {
+    message: error?.message,
+    code: error?.code,
+    details: error?.details,
+    hint: error?.hint,
+  });
+  return Response.json(
+    {
+      ok: false,
+      error: error?.message || `Supabase ${op} failed`,
+      code: error?.code || 'SUPABASE_ERROR',
+      details: error?.details || null,
+      deviceId,
+    },
+    { status: 500, headers }
+  );
+}
+
 export default async (req: Request, context: Context) => {
   if (req.method === 'OPTIONS') {
     return new Response('', { status: 204, headers: buildHeaders() });
@@ -197,18 +204,18 @@ export default async (req: Request, context: Context) => {
   const { deviceId, ipHash, isNewDevice, setCookieHeader } = identity;
   const headers = buildHeaders({ 'Set-Cookie': setCookieHeader });
 
-  const cfg = getSupabaseConfig();
-  if (!cfg.configured) {
+  const { client: supabase, meta } = getAdminSupabaseClient();
+  if (!supabase) {
+    console.error('[user-positions config error] Missing SUPABASE_URL or SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY');
     return Response.json(
       {
-        ok: true,
+        ok: false,
         configured: false,
-        storage_mode: 'client_cache_only',
+        error: 'SUPABASE_NOT_CONFIGURED: missing SUPABASE_URL or SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY',
+        code: 'SUPABASE_NOT_CONFIGURED',
         deviceId,
-        positions: [],
-        serverTime: new Date().toISOString(),
       },
-      { status: 200, headers }
+      { status: 500, headers }
     );
   }
 
@@ -219,106 +226,53 @@ export default async (req: Request, context: Context) => {
   try {
     // ── GET /api/user-positions ─────────────────────────────────────────
     if (req.method === 'GET') {
-      await cleanupExpiredUserPositions(nowMs);
-
-      const orFilter = `(${`device_id.eq.${deviceId},ip_hash.eq.${ipHash}`})`;
-      const relRes = await sbFetch(
-        `user_chart_positions?expires_at=gt.${encodeURIComponent(nowIso)}&or=${encodeURIComponent(orFilter)}&order=opened_at.desc&limit=100`,
-        { timeoutMs: 3500 }
-      );
-
-      if (relRes.ok) {
-        let rows: any[] = Array.isArray(relRes.data) ? relRes.data : [];
-
-        // One-time cutover: migrate any active pre-migration fallback rows if present
-        const fbRows = await loadFallbackPositions().catch(() => []);
-        const matchingFb = fbRows.filter((p) => {
-          const exp = Date.parse(p?.expires_at || '');
-          return Number.isFinite(exp) && exp > nowMs && (p.device_id === deviceId || p.ip_hash === ipHash);
-        });
-        if (matchingFb.length > 0 && rows.length === 0) {
-          const ins = await sbFetch('user_chart_positions?on_conflict=id', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-            body: matchingFb,
-            timeoutMs: 3500,
-          });
-          if (ins.ok && Array.isArray(ins.data)) {
-            rows = ins.data;
-            const remainingFb = fbRows.filter((p) => !matchingFb.some((m) => m.id === p.id));
-            await saveFallbackPositions(remainingFb).catch(() => {});
-          }
-        }
-
-        // Backfill device_id onto rows recovered solely via ip_hash when browser storage/cookie was cleared
-        const toBackfill = isNewDevice ? rows.filter((r) => r.device_id !== deviceId && r.ip_hash === ipHash) : [];
-        if (toBackfill.length > 0) {
-          await Promise.allSettled(
-            toBackfill.map((r) =>
-              sbFetch(`user_chart_positions?id=eq.${encodeURIComponent(r.id)}`, {
-                method: 'PATCH',
-                headers: { Prefer: 'return=minimal' },
-                body: { device_id: deviceId },
-                timeoutMs: 2500,
-              })
-            )
-          );
-          rows = rows.map((r) => (toBackfill.some((b) => b.id === r.id) ? { ...r, device_id: deviceId } : r));
-        }
-
-        return Response.json(
-          {
-            ok: true,
-            configured: true,
-            storage_mode: 'supabase_relational',
-            deviceId,
-            count: rows.length,
-            positions: rows,
-            serverTime: nowIso,
-          },
-          { status: 200, headers }
-        );
+      const cleanRes = await cleanupExpiredUserPositions(nowMs);
+      if (!cleanRes.ok && cleanRes.error) {
+        return dbErrorResponse('GET cleanup', cleanRes, deviceId, headers);
       }
 
-      if (isMissingRelationError(relRes)) {
-        const allFb = await loadFallbackPositions();
-        let changed = false;
-        const activeMatched = allFb
-          .filter((p) => {
-            const exp = Date.parse(p?.expires_at || '');
-            return Number.isFinite(exp) && exp > nowMs && (p.device_id === deviceId || p.ip_hash === ipHash);
-          })
-          .map((p) => {
-            if (isNewDevice && p.ip_hash === ipHash && p.device_id !== deviceId) {
-              changed = true;
-              return { ...p, device_id: deviceId };
-            }
-            return p;
-          })
-          .sort((a, b) => Date.parse(b.opened_at) - Date.parse(a.opened_at));
+      const { data: rows, error } = await supabase
+        .from('user_chart_positions')
+        .select('*')
+        .gt('expires_at', nowIso)
+        .or(`device_id.eq.${deviceId},ip_hash.eq.${ipHash}`)
+        .order('opened_at', { ascending: false })
+        .limit(100);
 
-        if (changed) {
-          const updatedAll = allFb.map((p) => activeMatched.find((m) => m.id === p.id) || p);
-          await saveFallbackPositions(updatedAll).catch(() => {});
+      if (error) {
+        return dbErrorResponse('GET select', error, deviceId, headers);
+      }
+
+      let positions = Array.isArray(rows) ? rows : [];
+
+      // Backfill new device_id onto rows recovered via ip_hash when browser storage/cookie was cleared
+      if (isNewDevice) {
+        const toBackfillIds = positions
+          .filter((r) => r.device_id !== deviceId && r.ip_hash === ipHash)
+          .map((r) => r.id);
+        if (toBackfillIds.length > 0) {
+          const { error: bfErr } = await supabase
+            .from('user_chart_positions')
+            .update({ device_id: deviceId })
+            .in('id', toBackfillIds);
+          if (!bfErr) {
+            positions = positions.map((r) => (toBackfillIds.includes(r.id) ? { ...r, device_id: deviceId } : r));
+          }
         }
-
-        return Response.json(
-          {
-            ok: true,
-            configured: true,
-            storage_mode: 'supabase_ohlcv_fallback',
-            deviceId,
-            count: activeMatched.length,
-            positions: activeMatched,
-            serverTime: nowIso,
-          },
-          { status: 200, headers }
-        );
       }
 
       return Response.json(
-        { ok: false, error: relRes.error || 'SUPABASE_QUERY_FAILED', deviceId, positions: [] },
-        { status: relRes.status || 502, headers }
+        {
+          ok: true,
+          configured: true,
+          storage_mode: 'supabase_relational',
+          env_key_used: meta.activeKeyEnv,
+          deviceId,
+          count: positions.length,
+          positions,
+          serverTime: nowIso,
+        },
+        { status: 200, headers }
       );
     }
 
@@ -328,7 +282,7 @@ export default async (req: Request, context: Context) => {
       const direction = normalizePositionDirection(body.direction);
       if (!direction) {
         return Response.json(
-          { ok: false, error: 'INVALID_DIRECTION', detail: 'Direction must be LONG/BUY or SHORT/SELL' },
+          { ok: false, error: 'INVALID_DIRECTION: Direction must be LONG/BUY or SHORT/SELL', code: 'INVALID_DIRECTION', deviceId },
           { status: 400, headers }
         );
       }
@@ -336,7 +290,7 @@ export default async (req: Request, context: Context) => {
       const entryPrice = Number(body.entry_price ?? body.entry);
       if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
         return Response.json(
-          { ok: false, error: 'INVALID_ENTRY_PRICE', detail: 'entry_price must be a positive number' },
+          { ok: false, error: 'INVALID_ENTRY_PRICE: entry_price must be a positive number', code: 'INVALID_ENTRY_PRICE', deviceId },
           { status: 400, headers }
         );
       }
@@ -344,7 +298,6 @@ export default async (req: Request, context: Context) => {
       const expiresIso = new Date(nowMs + FORTY_EIGHT_HOURS_MS).toISOString();
       const lotRaw = Number(body.lot_size ?? body.lots ?? 0.01);
       const record = {
-        id: crypto.randomUUID(),
         device_id: deviceId,
         ip_hash: ipHash,
         signal_id: body.signal_id ? String(body.signal_id).slice(0, 120) : null,
@@ -364,41 +317,25 @@ export default async (req: Request, context: Context) => {
         closed_at: null,
       };
 
-      const relIns = await sbFetch('user_chart_positions', {
-        method: 'POST',
-        headers: { Prefer: 'return=representation' },
-        body: record,
-        timeoutMs: 3500,
-      });
+      const { data: inserted, error } = await supabase
+        .from('user_chart_positions')
+        .insert(record)
+        .select()
+        .single();
 
-      if (relIns.ok) {
-        const persisted = (Array.isArray(relIns.data) && relIns.data[0]) || record;
-        return Response.json(
-          { ok: true, storage_mode: 'supabase_relational', deviceId, position: persisted },
-          { status: 201, headers }
-        );
-      }
-
-      if (isMissingRelationError(relIns)) {
-        const existing = await loadFallbackPositions();
-        const active = existing.filter((p) => Date.parse(p?.expires_at || '') > nowMs);
-        active.unshift(record);
-        const saved = await saveFallbackPositions(active);
-        if (!saved) {
-          return Response.json(
-            { ok: false, error: 'SUPABASE_FALLBACK_WRITE_FAILED', deviceId },
-            { status: 502, headers }
-          );
-        }
-        return Response.json(
-          { ok: true, storage_mode: 'supabase_ohlcv_fallback', deviceId, position: record },
-          { status: 201, headers }
-        );
+      if (error) {
+        return dbErrorResponse('POST insert', error, deviceId, headers);
       }
 
       return Response.json(
-        { ok: false, error: relIns.error || 'SUPABASE_INSERT_FAILED', details: relIns.data, deviceId },
-        { status: relIns.status || 502, headers }
+        {
+          ok: true,
+          storage_mode: 'supabase_relational',
+          env_key_used: meta.activeKeyEnv,
+          deviceId,
+          position: inserted,
+        },
+        { status: 201, headers }
       );
     }
 
@@ -408,55 +345,32 @@ export default async (req: Request, context: Context) => {
       const id = String(url.searchParams.get('id') || body.id || '').trim();
       const nextStatus = String(body.status || 'CLOSED_MANUAL').trim().toUpperCase();
       if (!id) {
-        return Response.json({ ok: false, error: 'ID_REQUIRED', deviceId }, { status: 400, headers });
+        return Response.json({ ok: false, error: 'ID_REQUIRED', code: 'ID_REQUIRED', deviceId }, { status: 400, headers });
       }
       if (!VALID_STATUSES.has(nextStatus)) {
-        return Response.json({ ok: false, error: 'INVALID_STATUS', deviceId }, { status: 400, headers });
+        return Response.json({ ok: false, error: 'INVALID_STATUS', code: 'INVALID_STATUS', deviceId }, { status: 400, headers });
       }
 
       const patchFields = {
         status: nextStatus,
         closed_at: nextStatus === 'OPEN' ? null : (body.closed_at || nowIso),
       };
-      const orFilter = `(${`device_id.eq.${deviceId},ip_hash.eq.${ipHash}`})`;
-      const relPatch = await sbFetch(
-        `user_chart_positions?id=eq.${encodeURIComponent(id)}&or=${encodeURIComponent(orFilter)}`,
-        {
-          method: 'PATCH',
-          headers: { Prefer: 'return=representation' },
-          body: patchFields,
-          timeoutMs: 3500,
-        }
-      );
 
-      if (relPatch.ok) {
-        const updated = (Array.isArray(relPatch.data) && relPatch.data[0]) || null;
-        return Response.json(
-          { ok: true, storage_mode: 'supabase_relational', deviceId, position: updated },
-          { status: 200, headers }
-        );
-      }
+      const { data: updated, error } = await supabase
+        .from('user_chart_positions')
+        .update(patchFields)
+        .eq('id', id)
+        .or(`device_id.eq.${deviceId},ip_hash.eq.${ipHash}`)
+        .select()
+        .single();
 
-      if (isMissingRelationError(relPatch)) {
-        const existing = await loadFallbackPositions();
-        let matched = null;
-        const updated = existing.map((p) => {
-          if (p.id === id && (p.device_id === deviceId || p.ip_hash === ipHash)) {
-            matched = { ...p, ...patchFields };
-            return matched;
-          }
-          return p;
-        });
-        await saveFallbackPositions(updated);
-        return Response.json(
-          { ok: true, storage_mode: 'supabase_ohlcv_fallback', deviceId, position: matched },
-          { status: 200, headers }
-        );
+      if (error) {
+        return dbErrorResponse('PATCH update', error, deviceId, headers);
       }
 
       return Response.json(
-        { ok: false, error: relPatch.error || 'SUPABASE_PATCH_FAILED', deviceId },
-        { status: relPatch.status || 502, headers }
+        { ok: true, storage_mode: 'supabase_relational', deviceId, position: updated },
+        { status: 200, headers }
       );
     }
 
@@ -464,46 +378,35 @@ export default async (req: Request, context: Context) => {
     if (req.method === 'DELETE') {
       const id = String(url.searchParams.get('id') || '').trim();
       if (!id) {
-        return Response.json({ ok: false, error: 'ID_REQUIRED', deviceId }, { status: 400, headers });
+        return Response.json({ ok: false, error: 'ID_REQUIRED', code: 'ID_REQUIRED', deviceId }, { status: 400, headers });
       }
 
-      const orFilter = `(${`device_id.eq.${deviceId},ip_hash.eq.${ipHash}`})`;
-      const relDel = await sbFetch(
-        `user_chart_positions?id=eq.${encodeURIComponent(id)}&or=${encodeURIComponent(orFilter)}`,
-        {
-          method: 'DELETE',
-          headers: { Prefer: 'return=minimal' },
-          timeoutMs: 3500,
-        }
-      );
+      const { error } = await supabase
+        .from('user_chart_positions')
+        .delete()
+        .eq('id', id)
+        .or(`device_id.eq.${deviceId},ip_hash.eq.${ipHash}`);
 
-      if (relDel.ok) {
-        return Response.json(
-          { ok: true, storage_mode: 'supabase_relational', deviceId, deletedId: id },
-          { status: 200, headers }
-        );
-      }
-
-      if (isMissingRelationError(relDel)) {
-        const existing = await loadFallbackPositions();
-        const remaining = existing.filter((p) => !(p.id === id && (p.device_id === deviceId || p.ip_hash === ipHash)));
-        await saveFallbackPositions(remaining);
-        return Response.json(
-          { ok: true, storage_mode: 'supabase_ohlcv_fallback', deviceId, deletedId: id },
-          { status: 200, headers }
-        );
+      if (error) {
+        return dbErrorResponse('DELETE remove', error, deviceId, headers);
       }
 
       return Response.json(
-        { ok: false, error: relDel.error || 'SUPABASE_DELETE_FAILED', deviceId },
-        { status: relDel.status || 502, headers }
+        { ok: true, storage_mode: 'supabase_relational', deviceId, deletedId: id },
+        { status: 200, headers }
       );
     }
 
-    return Response.json({ ok: false, error: 'METHOD_NOT_ALLOWED', deviceId }, { status: 405, headers });
+    return Response.json({ ok: false, error: 'METHOD_NOT_ALLOWED', code: 'METHOD_NOT_ALLOWED', deviceId }, { status: 405, headers });
   } catch (err: unknown) {
+    console.error('[user-positions unexpected error]', err);
     return Response.json(
-      { ok: false, error: 'USER_POSITIONS_ERROR', detail: err instanceof Error ? err.message : 'Unexpected failure', deviceId },
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unexpected failure',
+        code: 'USER_POSITIONS_EXCEPTION',
+        deviceId,
+      },
       { status: 500, headers }
     );
   }

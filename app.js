@@ -5068,7 +5068,20 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function getClientDeviceId() {
+  function createClientUuid() {
+    try {
+      if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+      }
+    } catch (_) {}
+    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+      const r = (Math.random() * 16) | 0;
+      const v = c === 'x' ? r : (r & 0x3) | 0x8;
+      return v.toString(16);
+    });
+  }
+
+  function getOrCreateDeviceId() {
     if (state.userDeviceId && state.userDeviceId.length >= 8) return state.userDeviceId;
     try {
       const fromLs = localStorage.getItem(USER_DEVICE_ID_LS_KEY);
@@ -5080,9 +5093,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const fromCookie = readCookieValue(USER_DEVICE_ID_LS_KEY);
     if (fromCookie && fromCookie.length >= 8) {
       state.userDeviceId = fromCookie;
+      try { localStorage.setItem(USER_DEVICE_ID_LS_KEY, fromCookie); } catch (_) {}
       return fromCookie;
     }
-    return null;
+    const created = createClientUuid();
+    state.userDeviceId = created;
+    try { localStorage.setItem(USER_DEVICE_ID_LS_KEY, created); } catch (_) {}
+    return created;
+  }
+
+  function getClientDeviceId() {
+    return getOrCreateDeviceId();
   }
 
   function mirrorDeviceId(deviceId) {
@@ -5411,7 +5432,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json?.ok || !json?.position) {
-        throw new Error(json?.error || `HTTP ${res.status}`);
+        const codeTag = json?.code ? ` [${json.code}]` : '';
+        throw new Error(`HTTP ${res.status}${codeTag}: ${json?.error || res.statusText || 'Supabase write failed'}`);
       }
 
       if (json.storage_mode) state.posStorageMode = json.storage_mode;
@@ -5473,7 +5495,10 @@ document.addEventListener('DOMContentLoaded', () => {
         signal: AbortSignal.timeout(5000),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+      if (!res.ok || !json?.ok) {
+        const codeTag = json?.code ? ` [${json.code}]` : '';
+        throw new Error(`HTTP ${res.status}${codeTag}: ${json?.error || res.statusText || 'Update failed'}`);
+      }
       showNotification('Position closed & retained in 48h history.');
     } catch (err) {
       state.userPositions = prevList;
@@ -5500,7 +5525,10 @@ document.addEventListener('DOMContentLoaded', () => {
         signal: AbortSignal.timeout(5000),
       });
       const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json?.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+      if (!res.ok || !json?.ok) {
+        const codeTag = json?.code ? ` [${json.code}]` : '';
+        throw new Error(`HTTP ${res.status}${codeTag}: ${json?.error || res.statusText || 'Update failed'}`);
+      }
       showNotification('Position removed from chart.');
     } catch (err) {
       state.userPositions = prevList;
