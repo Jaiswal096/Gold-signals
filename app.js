@@ -99,6 +99,13 @@ document.addEventListener('DOMContentLoaded', () => {
     demoMode: false,
     institutionalContext: null,
     institutionalTelemetry: null,
+    paperFundView: null,
+    pfJournalTab: 'OPEN',
+    pfSelectedCycleNumber: null,
+    pfFilterStrategy: 'ALL',
+    pfFilterCycle: 'ALL',
+    pfFilterOutcome: 'ALL',
+    showMutedBots: false,
     tvEnlarged: false,
     botHistory: [],
     botMetrics: null,
@@ -442,6 +449,11 @@ document.addEventListener('DOMContentLoaded', () => {
     blueprint: 'blueprint',
     roadmap: 'blueprint',
     api: 'blueprint',
+    'paper-fund': 'paper-fund',
+    paperfund: 'paper-fund',
+    'paper_fund': 'paper-fund',
+    allocator: 'paper-fund',
+    'ai-allocator': 'paper-fund',
   };
 
   function resolveRoute(candidate) {
@@ -1675,6 +1687,60 @@ document.addEventListener('DOMContentLoaded', () => {
       });
     }
 
+    // Fail-open Paper Fund Autonomous Governance URL suppression
+    let suppressedCount = 0;
+    try {
+      const pf = state.paperFundView;
+      if (pf && pf.settings) {
+        const isAuto = pf.settings.governance_mode === 'AUTONOMOUS';
+        const allowedArr = Array.isArray(pf.allowedStrategyKeys) ? pf.allowedStrategyKeys : [];
+        const govMap = new Map((pf.governance || []).map((g) => [g.strategy_key, g]));
+        const ovMap = pf.overrides || {};
+
+        if (allowedArr.length > 0 || govMap.size > 0) {
+          const allowedSet = new Set(allowedArr);
+          const nextItems = [];
+          for (const sig of items) {
+            const sk = sig.strategyKey || resolveGoldStrategyKey(sig.strategy, sig.createdAt);
+            const g = govMap.get(sk);
+            const manualOv = g?.manual_override || 'NONE';
+            const stateAllowed =
+              manualOv === 'FORCE_KEEP' ||
+              (manualOv !== 'FORCE_REMOVE' && (!isAuto || allowedSet.size === 0 || allowedSet.has(sk)));
+
+            const stratOv = { ...(ovMap.ALL_BOTS || {}), ...(ovMap[sk] || {}) };
+            const confVal = Number(sig.institutionalOverlay?.overlayScore ?? sig.confidence ?? 0);
+            const confBlocked = stratOv.minConfidenceFloor != null && confVal < Number(stratOv.minConfidenceFloor);
+
+            const dt = sig.createdAt ? new Date(sig.createdAt) : new Date();
+            const h = dt.getUTCHours();
+            const sess = h >= 12 && h < 16 ? 'LDN_NY_OVERLAP' : (h >= 7 && h < 12 ? 'LONDON' : (h >= 16 && h < 21 ? 'NEW_YORK' : (h >= 0 && h < 7 ? 'ASIAN' : 'OFF_HOURS')));
+            const sessBlocked = Array.isArray(stratOv.blockedSessions) && stratOv.blockedSessions.includes(sess);
+
+            const isMutedOut = !stateAllowed || confBlocked || sessBlocked;
+            if (isMutedOut && !state.showMutedBots) {
+              suppressedCount += 1;
+              continue;
+            }
+            nextItems.push(sig);
+          }
+          items = nextItems;
+        }
+      }
+    } catch (_) {}
+
+    const mutedToggleBtn = document.getElementById('btn-toggle-muted-bots');
+    if (mutedToggleBtn) {
+      if (suppressedCount > 0 || state.showMutedBots) {
+        mutedToggleBtn.style.display = 'inline-flex';
+        mutedToggleBtn.classList.toggle('active', state.showMutedBots);
+        mutedToggleBtn.setAttribute('aria-pressed', state.showMutedBots ? 'true' : 'false');
+        mutedToggleBtn.textContent = state.showMutedBots ? 'Hide Muted' : `Show Muted (${suppressedCount})`;
+      } else {
+        mutedToggleBtn.style.display = 'none';
+      }
+    }
+
     return items;
   }
 
@@ -1790,6 +1856,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     updateInstitutionalTelemetryStrip();
+    syncPaperFundWithLiveState().catch(() => {});
   }
 
   function buildInstitutionalAuditHtml(sig) {
@@ -2440,6 +2507,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.getElementById('btn-demo-mode-toggle')?.addEventListener('click', () => {
       setDemoMode(!state.demoMode);
+    });
+
+    document.getElementById('btn-toggle-muted-bots')?.addEventListener('click', () => {
+      state.showMutedBots = !state.showMutedBots;
+      renderSignalFeed();
     });
 
     let savedBotFilter = 'ALL';
@@ -3474,6 +3546,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (badge) badge.textContent = `ATR Risk • ${state.timeframe}`;
       if (!state.calcSeeded) seedCalculatorFromMarket();
       if (typeof window.__manusRecalcRisk === 'function') window.__manusRecalcRisk();
+    } else if (target === 'paper-fund') {
+      renderPaperFundPage();
     }
     savePersistence();
   }
@@ -4985,6 +5059,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     updateHeroSignalUI();
     renderBotHistoryRows(lastBotHistoryRows);
+    if (state.paperFundView) renderPaperFundPage();
     updateKillzoneDisplay();
     updateSilverBulletWindows();
     renderNewsCalendar();
@@ -5252,6 +5327,528 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   /* ========================================================================
+     16C. AUTONOMOUS $10K PAPER FUND & BOT EVOLUTION LAB (#paper-fund)
+     ======================================================================== */
+  let paperLocalStore = null;
+  let paperServerBackend = null;
+  let expandedGovKeys = new Set();
+
+  function getLocalPaperStore() {
+    if (!paperLocalStore && window.GoldUsdPaperFund?.LocalPaperStore) {
+      paperLocalStore = new window.GoldUsdPaperFund.LocalPaperStore();
+    }
+    return paperLocalStore;
+  }
+
+  async function loadPaperFundFromApi(windowDays = null) {
+    const pfApi = window.GoldUsdPaperFund;
+    const ctrl = new AbortController();
+    const tid = setTimeout(() => { try { ctrl.abort('pf_timeout'); } catch (_) {} }, 5000);
+    try {
+      const winParam = windowDays != null ? `?window=${windowDays}` : '';
+      const res = await fetch(`/api/paper-fund${winParam}`, { signal: ctrl.signal, cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      paperServerBackend = data.persistence_backend || 'supabase';
+      if (data.persistence_backend === 'unconfigured' && pfApi) {
+        return null; // let client LocalPaperStore serve & persist cleanly
+      }
+      state.paperFundView = data;
+      renderPaperFundPage();
+      if (state.feedState !== 'LOADING' && state.feedState !== 'ERROR') renderSignalFeed();
+      return data;
+    } catch (_) {
+      return null;
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+
+  async function dispatchPaperFundAction(action, payload = {}) {
+    const pfApi = window.GoldUsdPaperFund;
+    const store = getLocalPaperStore();
+
+    // Try server API first when Supabase is active
+    if (paperServerBackend && paperServerBackend !== 'unconfigured') {
+      try {
+        const res = await fetch('/api/paper-fund', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, payload }),
+          signal: AbortSignal.timeout(7000),
+        });
+        if (res.ok) {
+          const view = await res.json();
+          state.paperFundView = view;
+          renderPaperFundPage();
+          if (state.feedState !== 'LOADING' && state.feedState !== 'ERROR') renderSignalFeed();
+          return view;
+        }
+      } catch (_) {}
+    }
+
+    // Fail-open client LocalPaperStore execution (identical pure-JS engine)
+    if (pfApi && store) {
+      const curState = store.load();
+      const nextState = pfApi.handlePaperFundAction({
+        state: curState,
+        action,
+        payload,
+        signals: [...(state.coreLiveSignals || []), ...(state.allSignals || [])].filter((s) => !s.isDemo),
+        candles: state.ohlcHistory || [],
+        spotPrice: state.goldPrice,
+        telemetry: state.institutionalTelemetry || {},
+      });
+      store.save(nextState);
+      state.paperFundView = {
+        ...pfApi.buildPaperFundUiPayload(nextState, nextState.settings.evaluation_window_days),
+        persistence_backend: 'local_storage',
+      };
+      renderPaperFundPage();
+      if (state.feedState !== 'LOADING' && state.feedState !== 'ERROR') renderSignalFeed();
+      return state.paperFundView;
+    }
+    return null;
+  }
+
+  async function syncPaperFundWithLiveState() {
+    try {
+      const pfApi = window.GoldUsdPaperFund;
+      const store = getLocalPaperStore();
+      if (!pfApi || !store) return;
+      if (state.demoMode) return;
+
+      // Always keep LocalPaperStore synced when backend unconfigured or before server responds
+      if (!paperServerBackend || paperServerBackend === 'unconfigured') {
+        const curState = store.load();
+        const sigs = (state.allSignals || []).filter((s) => !s.isDemo);
+        if (sigs.length > 0 || (state.ohlcHistory || []).length > 0) {
+          const nextState = pfApi.runPaperFundTick({
+            state: curState,
+            signals: sigs,
+            candles: state.ohlcHistory || [],
+            spotPrice: state.goldPrice,
+            telemetry: state.institutionalTelemetry || {},
+          });
+          store.save(nextState);
+          if (!state.paperFundView || paperServerBackend === 'unconfigured') {
+            state.paperFundView = {
+              ...pfApi.buildPaperFundUiPayload(nextState, nextState.settings.evaluation_window_days),
+              persistence_backend: 'local_storage',
+            };
+            if (state.currentTab === 'paper-fund') renderPaperFundPage();
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  function renderPaperEquityCurveSvg(cycle) {
+    const svg = document.getElementById('pf-equity-svg');
+    if (!svg) return;
+    const pts = Array.isArray(cycle?.equity_curve) && cycle.equity_curve.length > 0
+      ? cycle.equity_curve
+      : [{ time: new Date().toISOString(), equity: cycle?.current_equity ?? 10000, balance: 10000 }];
+
+    const W = 680;
+    const H = 230;
+    const padX = 48;
+    const padY = 20;
+    const baseline = Number(cycle?.starting_balance ?? 10000);
+    const values = pts.map((p) => Number(p.equity ?? p.balance ?? baseline));
+    const minVal = Math.min(baseline * 0.96, ...values) - 50;
+    const maxVal = Math.max(baseline * 1.04, ...values) + 50;
+    const spanY = Math.max(100, maxVal - minVal);
+    const plotW = W - padX - 18;
+    const plotH = H - padY * 2;
+
+    const toX = (idx) => (pts.length === 1 ? padX + plotW * 0.5 : padX + (idx / (pts.length - 1)) * plotW);
+    const toY = (val) => padY + ((maxVal - val) / spanY) * plotH;
+
+    const baseY = toY(baseline).toFixed(1);
+    const coords = pts.map((p, idx) => `${toX(idx).toFixed(1)},${toY(values[idx]).toFixed(1)}`);
+    const linePath = pts.length === 1
+      ? `M ${padX},${baseY} L ${toX(0).toFixed(1)},${toY(values[0]).toFixed(1)}`
+      : `M ${coords.join(' L ')}`;
+    const areaPath = pts.length === 1
+      ? `${linePath} L ${toX(0).toFixed(1)},${H - padY} L ${padX},${H - padY} Z`
+      : `${linePath} L ${toX(pts.length - 1).toFixed(1)},${H - padY} L ${toX(0).toFixed(1)},${H - padY} Z`;
+
+    const lastEq = values[values.length - 1];
+    const strokeCol = lastEq >= baseline ? '#10b981' : '#ef4444';
+    const fillCol = lastEq >= baseline ? 'rgba(16,185,129,0.16)' : 'rgba(239,68,68,0.16)';
+
+    svg.innerHTML = `
+      <line x1="${padX}" y1="${baseY}" x2="${W - 14}" y2="${baseY}" stroke="rgba(245,194,66,0.45)" stroke-dasharray="5,4" stroke-width="1" />
+      <text x="4" y="${Number(baseY) + 3}" fill="#f5c242" font-size="10" font-family="JetBrains Mono, monospace">$${(baseline / 1000).toFixed(1)}k</text>
+      <text x="4" y="${padY + 6}" fill="rgba(255,255,255,0.45)" font-size="9.5" font-family="JetBrains Mono, monospace">$${Math.round(maxVal)}</text>
+      <text x="4" y="${H - padY}" fill="rgba(255,255,255,0.45)" font-size="9.5" font-family="JetBrains Mono, monospace">$${Math.round(minVal)}</text>
+      <path d="${areaPath}" fill="${fillCol}" />
+      <path d="${linePath}" fill="none" stroke="${strokeCol}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
+      <circle cx="${toX(pts.length - 1).toFixed(1)}" cy="${toY(lastEq).toFixed(1)}" r="4" fill="${strokeCol}" stroke="#090d16" stroke-width="1.5" />
+    `;
+  }
+
+  function renderPaperFundPage() {
+    const view = state.paperFundView;
+    if (!view) {
+      const store = getLocalPaperStore();
+      const pfApi = window.GoldUsdPaperFund;
+      if (store && pfApi) {
+        const localSt = store.load();
+        state.paperFundView = {
+          ...pfApi.buildPaperFundUiPayload(localSt),
+          persistence_backend: 'local_storage',
+        };
+      }
+    }
+    const v = state.paperFundView;
+    if (!v) return;
+
+    const setEl = (id, txt) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = txt;
+    };
+
+    const ac = v.activeCycle || {};
+    const kpi = v.kpis || {};
+    const settings = v.settings || {};
+
+    setEl('pf-cycle-badge', `Cycle #${ac.cycle_number || 1} — ${ac.status || 'ACTIVE'}`);
+    setEl('pf-blowup-counter', `${v.blowupCount || 0} Blow-Up${v.blowupCount === 1 ? '' : 's'}`);
+    const storBadge = document.getElementById('pf-storage-badge');
+    if (storBadge) {
+      storBadge.textContent = v.persistence_backend === 'supabase_relational'
+        ? 'SUPABASE SQL'
+        : v.persistence_backend === 'supabase_ohlcv_state_fallback'
+          ? 'SUPABASE CLOUD'
+          : 'LOCAL STORE';
+    }
+
+    document.querySelectorAll('#pf-window-switcher [data-pf-window]').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-pf-window')) === Number(v.windowDays ?? 30));
+    });
+    document.querySelectorAll('#pf-gov-mode-switcher [data-pf-mode]').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-pf-mode') === settings.governance_mode);
+    });
+    const riskSel = document.getElementById('select-pf-risk');
+    if (riskSel) riskSel.value = String(settings.base_risk_pct ?? 1);
+
+    // KPIs
+    const eq = Number(kpi.equityUsd ?? ac.current_equity ?? 10000);
+    const retPct = Number(kpi.returnPct ?? 0);
+    const eqEl = document.getElementById('pf-kpi-equity');
+    if (eqEl) {
+      eqEl.textContent = formatPrice(eq);
+      eqEl.className = `pf-kpi-val font-mono tabular-nums ${retPct >= 0 ? 'text-emerald' : 'text-ruby'}`;
+    }
+    setEl('pf-kpi-return', `${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}% vs ${formatPrice(ac.starting_balance ?? 10000)} start`);
+    const ddPct = Number(kpi.maxDrawdownPct ?? ac.max_drawdown_pct ?? 0);
+    setEl('pf-kpi-dd', `${ddPct.toFixed(2)}%`);
+    const ddBar = document.getElementById('pf-kpi-dd-bar');
+    if (ddBar) ddBar.style.width = `${Math.min(100, (ddPct / 90) * 100).toFixed(1)}%`;
+
+    setEl('pf-kpi-bots', `${kpi.activeCount ?? 0} Active • ${kpi.probationCount ?? 0} Probation • ${kpi.mutedCount ?? 0} Muted`);
+    const expR = Number(kpi.expectancyR ?? 0);
+    setEl('pf-kpi-exp', `${expR >= 0 ? '+' : ''}${expR.toFixed(2)} R • PF ${Number(kpi.profitFactor ?? 1).toFixed(2)}`);
+    setEl('pf-kpi-exp-sub', `${kpi.closedSampleCount ?? 0} closed trades (${kpi.winRatePct ?? 0}% WR)`);
+
+    if (kpi.bestBot) {
+      setEl('pf-kpi-best-bot', kpi.bestBot.display_name || kpi.bestBot.strategy_key);
+      setEl('pf-kpi-best-sub', `WR ${kpi.bestBot.win_rate_pct}% • Net ${kpi.bestBot.net_pnl_usd >= 0 ? '+' : ''}${formatPrice(kpi.bestBot.net_pnl_usd)}`);
+    }
+
+    // Cycle selector & SVG Equity Curve
+    const cycSel = document.getElementById('select-pf-cycle');
+    const cycles = Array.isArray(v.cycles) ? v.cycles : [ac];
+    if (cycSel) {
+      const selectedNum = state.pfSelectedCycleNumber || ac.cycle_number;
+      cycSel.innerHTML = cycles
+        .map((c) => `<option value="${c.cycle_number}" ${Number(c.cycle_number) === Number(selectedNum) ? 'selected' : ''}>Cycle #${c.cycle_number} (${c.status})</option>`)
+        .join('');
+    }
+    const curveCycle = cycles.find((c) => Number(c.cycle_number) === Number(state.pfSelectedCycleNumber)) || ac;
+    renderPaperEquityCurveSvg(curveCycle);
+
+    // Cycle Archive
+    const archList = document.getElementById('pf-cycle-archive-list');
+    if (archList) {
+      const pastOrAll = cycles.filter((c) => c.status !== 'ACTIVE');
+      if (pastOrAll.length === 0) {
+        archList.innerHTML = `<div class="pf-empty-note">Cycle #${ac.cycle_number || 1} Active — No Blow-Ups Recorded</div>`;
+      } else {
+        archList.innerHTML = pastOrAll.map((c) => {
+          const culprits = (c.blowup_culprit_strategies || [])
+            .slice(0, 3)
+            .map((cp) => `${escapeHtml(cp.strategyKey)} (-$${cp.netLossUsd}, ${cp.slHits} SL)`)
+            .join(', ');
+          return `
+            <div class="pf-archive-item ${c.status === 'BLOWN' ? 'is-blown' : ''}">
+              <div style="display:flex;justify-content:space-between;font-weight:700;">
+                <span>Cycle #${c.cycle_number} — ${escapeHtml(c.status)}</span>
+                <span class="font-mono">Peak ${formatPrice(c.peak_equity)} • ${c.max_drawdown_pct}% DD</span>
+              </div>
+              <div style="color:var(--text-dim);">${escapeHtml(c.blowup_reason || 'Cycle concluded')}</div>
+              ${culprits ? `<div class="font-mono" style="color:#fca5a5;font-size:10.5px;">Culprits: ${culprits}</div>` : ''}
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    // Governance Scoreboard
+    const govBody = document.getElementById('pf-gov-tbody');
+    if (govBody) {
+      govBody.innerHTML = '';
+      (v.governance || []).forEach((g) => {
+        const badgeCls =
+          g.lifecycle_state === 'ACTIVE'
+            ? 'pf-state-active'
+            : g.lifecycle_state === 'PROBATION'
+              ? 'pf-state-probation'
+              : g.lifecycle_state === 'MUTED_FROM_LIVE'
+                ? 'pf-state-muted'
+                : 'pf-state-retired';
+
+        const tr = document.createElement('tr');
+        tr.className = 'pf-gov-row';
+        tr.innerHTML = `
+          <td><strong>${escapeHtml(g.display_name)}</strong><br><span class="font-mono" style="font-size:10px;color:var(--text-dim);">${escapeHtml(g.strategy_key)}</span></td>
+          <td><span class="pf-state-pill ${badgeCls}">${escapeHtml(g.lifecycle_state)}</span></td>
+          <td class="font-mono">${(Number(g.bandit_weight || 0) * 100).toFixed(1)}% <span style="color:var(--text-dim);font-size:10px;">(UCB ${Number(g.ucb_score || 0).toFixed(2)})</span></td>
+          <td class="font-mono">${g.rolling_30d_trades} <span style="color:var(--text-dim);font-size:10px;">/ 90d:${g.rolling_90d_trades}</span></td>
+          <td class="font-mono">${Number(g.win_rate_pct || 0).toFixed(1)}%</td>
+          <td class="font-mono text-ruby">${Number(g.sl_hit_rate_pct || 0).toFixed(1)}%</td>
+          <td class="font-mono ${Number(g.expectancy_r) >= 0 ? 'text-emerald' : 'text-ruby'}">${Number(g.expectancy_r) >= 0 ? '+' : ''}${Number(g.expectancy_r || 0).toFixed(2)} R</td>
+          <td class="font-mono">${Number(g.profit_factor || 1).toFixed(2)}</td>
+          <td class="font-mono ${Number(g.net_pnl_usd) >= 0 ? 'text-emerald' : 'text-ruby'}">${Number(g.net_pnl_usd) >= 0 ? '+' : ''}${formatPrice(g.net_pnl_usd || 0)}</td>
+          <td>
+            <select class="pf-select font-mono pf-ov-select" data-strategy="${escapeHtml(g.strategy_key)}">
+              <option value="NONE" ${g.manual_override === 'NONE' ? 'selected' : ''}>Auto</option>
+              <option value="FORCE_KEEP" ${g.manual_override === 'FORCE_KEEP' ? 'selected' : ''}>Force Keep</option>
+              <option value="FORCE_REMOVE" ${g.manual_override === 'FORCE_REMOVE' ? 'selected' : ''}>Remove</option>
+            </select>
+          </td>
+        `;
+
+        const detTr = document.createElement('tr');
+        detTr.className = 'pf-gov-detail-row';
+        detTr.style.display = expandedGovKeys.has(g.strategy_key) ? 'table-row' : 'none';
+        const sessEntries = Object.entries(g.session_breakdown || {})
+          .map(([sess, st]) => `${sess}: ${st.trades} trades (${st.wins}W/${st.slHits}SL, ${st.expectancyR}R)`)
+          .join(' • ') || 'No closed session data yet';
+        detTr.innerHTML = `
+          <td colspan="10">
+            <div><strong>Decision Rationale:</strong> ${escapeHtml(g.auto_decision_reason || '—')}</div>
+            <div class="font-mono" style="font-size:10.5px;color:var(--text-dim);margin-top:4px;">
+              Avg MFE: +${Number(g.avg_mfe_r || 0).toFixed(2)}R • Avg MAE: -${Number(g.avg_mae_r || 0).toFixed(2)}R • Loss Streak: ${g.current_loss_streak || 0} • Blowup Involvements: ${g.blowup_involvement_count || 0}
+            </div>
+            <div class="font-mono" style="font-size:10.5px;color:var(--text-secondary);margin-top:3px;">Sessions: ${escapeHtml(sessEntries)}</div>
+          </td>
+        `;
+
+        tr.addEventListener('click', (e) => {
+          if (e.target.closest('.pf-ov-select')) return;
+          if (expandedGovKeys.has(g.strategy_key)) expandedGovKeys.delete(g.strategy_key);
+          else expandedGovKeys.add(g.strategy_key);
+          detTr.style.display = expandedGovKeys.has(g.strategy_key) ? 'table-row' : 'none';
+        });
+
+        govBody.appendChild(tr);
+        govBody.appendChild(detTr);
+      });
+
+      govBody.querySelectorAll('.pf-ov-select').forEach((sel) => {
+        sel.addEventListener('change', () => {
+          dispatchPaperFundAction('SET_STRATEGY_OVERRIDE', {
+            strategyKey: sel.getAttribute('data-strategy'),
+            manualOverride: sel.value,
+          });
+        });
+      });
+    }
+
+    // Supervised + Unsupervised Proposals
+    const props = Array.isArray(v.proposals) ? v.proposals : [];
+    setEl('pf-prop-count-badge', `${props.length} Proposal${props.length === 1 ? '' : 's'}`);
+    const propList = document.getElementById('pf-proposals-list');
+    if (propList) {
+      if (props.length === 0) {
+        propList.innerHTML = '<div class="pf-empty-note">Collecting ≥ 20 closed trades per strategy for MFE/MAE &amp; session diagnostics.</div>';
+      } else {
+        propList.innerHTML = props.map((p) => {
+          const isApplied = p.status === 'APPROVED' || p.status === 'AUTO_APPLIED';
+          return `
+            <div class="pf-prop-card">
+              <div class="pf-prop-head">
+                <span class="font-mono" style="font-weight:700;font-size:11px;color:var(--gold-bright);">[${escapeHtml(p.severity)}] ${escapeHtml(p.target_strategy_key)} • ${escapeHtml(p.parameter_key)}</span>
+                <span class="badge-tag font-mono">${escapeHtml(p.status)} (+${p.expected_accuracy_lift_pct}%)</span>
+              </div>
+              <p class="pf-prop-evidence">${escapeHtml(p.evidence_summary)}</p>
+              <div class="pf-prop-actions">
+                ${!isApplied && p.status !== 'REJECTED' ? `<button type="button" class="btn btn-gold btn-xs" data-pf-prop-act="APPLY_PROPOSAL" data-pf-prop-id="${escapeHtml(p.id)}">Apply to Bot</button>` : ''}
+                ${p.status === 'PENDING' ? `<button type="button" class="btn btn-outline btn-xs" data-pf-prop-act="REJECT_PROPOSAL" data-pf-prop-id="${escapeHtml(p.id)}">Reject</button>` : ''}
+                ${isApplied ? `<button type="button" class="btn btn-outline btn-xs" data-pf-prop-act="ROLLBACK_PROPOSAL" data-pf-prop-id="${escapeHtml(p.id)}">Rollback</button>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        propList.querySelectorAll('[data-pf-prop-act]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            dispatchPaperFundAction(btn.getAttribute('data-pf-prop-act'), {
+              proposalId: btn.getAttribute('data-pf-prop-id'),
+            });
+          });
+        });
+      }
+    }
+
+    // Unsupervised Clusters
+    const cm = v.clusterModel || {};
+    setEl('pf-cluster-status-badge', cm.status === 'READY' ? `READY (${cm.sampleCount} samples)` : `COLLECTING (${cm.sampleCount || 0}/${cm.requiredSamples || 32})`);
+    const clGrid = document.getElementById('pf-clusters-grid');
+    if (clGrid) {
+      if (cm.status !== 'READY' || !Array.isArray(cm.clusters) || cm.clusters.length === 0) {
+        clGrid.innerHTML = `<div class="pf-empty-note" style="grid-column:1/-1;">Collecting samples (${cm.sampleCount || 0}/${cm.requiredSamples || 32}) for Unsupervised Regime Clustering.</div>`;
+      } else {
+        clGrid.innerHTML = cm.clusters.map((cl) => `
+          <div class="pf-cluster-card ${cl.is_toxic ? 'is-toxic' : ''}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+              <strong>Cluster #${cl.cluster_id}: ${escapeHtml(cl.label)}</strong>
+              ${cl.is_toxic ? '<span class="badge-tag font-mono" style="background:rgba(239,68,68,0.2);color:#fca5a5;">TOXIC REGIME VETO</span>' : ''}
+            </div>
+            <div class="font-mono" style="color:var(--text-dim);">Samples: ${cl.sample_count} • Avg ATR: $${cl.avg_atr14} • VWAP Z: ${cl.avg_vwap_zscore}</div>
+            <div class="font-mono">WR ${cl.win_rate_pct}% • SL ${cl.sl_hit_rate_pct}% • Exp <span class="${cl.expectancy_r >= 0 ? 'text-emerald' : 'text-ruby'}">${cl.expectancy_r >= 0 ? '+' : ''}${cl.expectancy_r}R</span></div>
+          </div>
+        `).join('');
+      }
+    }
+
+    // Journal Filters & Table
+    const openT = v.openLiveTrades || [];
+    const closedT = v.closedLiveTrades || [];
+    const shadowT = v.shadowTrades || [];
+    setEl('pf-jcnt-open', String(openT.length));
+    setEl('pf-jcnt-closed', String(closedT.length));
+    setEl('pf-jcnt-shadow', String(shadowT.length));
+
+    document.querySelectorAll('#pf-journal-tabs [data-pf-jtab]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-pf-jtab') === state.pfJournalTab);
+    });
+
+    const fStratSel = document.getElementById('select-pf-filter-strategy');
+    if (fStratSel && fStratSel.options.length <= 1 && (v.governance || []).length > 0) {
+      fStratSel.innerHTML = `<option value="ALL">All Strategies</option>` +
+        (v.governance || []).map((g) => `<option value="${escapeHtml(g.strategy_key)}">${escapeHtml(g.display_name)}</option>`).join('');
+      fStratSel.value = state.pfFilterStrategy || 'ALL';
+    }
+    const fCycSel = document.getElementById('select-pf-filter-cycle');
+    if (fCycSel) {
+      const curVal = state.pfFilterCycle || 'ALL';
+      fCycSel.innerHTML = `<option value="ALL">All Cycles</option>` +
+        cycles.map((c) => `<option value="${escapeHtml(c.id)}">Cycle #${c.cycle_number}</option>`).join('');
+      fCycSel.value = curVal;
+    }
+
+    let jRows = state.pfJournalTab === 'OPEN' ? openT : (state.pfJournalTab === 'CLOSED' ? closedT : shadowT);
+    if (state.pfFilterStrategy && state.pfFilterStrategy !== 'ALL') {
+      jRows = jRows.filter((t) => t.strategy_key === state.pfFilterStrategy);
+    }
+    if (state.pfFilterCycle && state.pfFilterCycle !== 'ALL') {
+      jRows = jRows.filter((t) => t.cycle_id === state.pfFilterCycle);
+    }
+    if (state.pfFilterOutcome === 'TP') {
+      jRows = jRows.filter((t) => Number(t.realized_r) > 0 || String(t.status).startsWith('TP'));
+    } else if (state.pfFilterOutcome === 'SL') {
+      jRows = jRows.filter((t) => t.status === 'SL_HIT' || Number(t.net_pnl_usd) < 0);
+    }
+
+    const jBody = document.getElementById('pf-journal-tbody');
+    if (jBody) {
+      if (jRows.length === 0) {
+        jBody.innerHTML = `<tr><td colspan="10" style="text-align:center;color:var(--text-dim);padding:18px;">No ${escapeHtml(state.pfJournalTab)} trades recorded yet. Click "Run Eval Tick" or wait for live signal triggers.</td></tr>`;
+      } else {
+        jBody.innerHTML = jRows.slice(0, 100).map((t) => {
+          const pnl = Number(t.net_pnl_usd || 0);
+          const rr = Number(t.realized_r || 0);
+          const timeStr = formatLocalTimestamp(t.closed_at || t.opened_at);
+          return `
+            <tr>
+              <td class="font-mono" title="${escapeHtml(formatTzTooltip(t.closed_at || t.opened_at))}">${escapeHtml(timeStr)}</td>
+              <td><strong>${escapeHtml(t.bot_source)}</strong><br><span class="font-mono" style="font-size:10px;color:var(--text-dim);">${escapeHtml(t.strategy_key)} • ${escapeHtml(t.timeframe)}</span></td>
+              <td><span class="status-badge ${t.direction === 'BUY' ? 'badge-win' : 'badge-ruby'}">${escapeHtml(t.direction)}</span></td>
+              <td class="font-mono">${formatPrice(t.entry_price)} / ${formatPrice(t.stop_loss)} / ${t.exit_price != null ? formatPrice(t.exit_price) : 'OPEN'}</td>
+              <td class="font-mono">${Number(t.lot_size).toFixed(2)}</td>
+              <td class="font-mono ${pnl >= 0 ? 'text-emerald' : 'text-ruby'}">${pnl >= 0 ? '+' : ''}${formatPrice(pnl)}</td>
+              <td class="font-mono ${rr >= 0 ? 'text-emerald' : 'text-ruby'}">${rr >= 0 ? '+' : ''}${rr.toFixed(2)}R</td>
+              <td class="font-mono">+${Number(t.mfe_r || 0).toFixed(2)} / -${Number(t.mae_r || 0).toFixed(2)}</td>
+              <td class="font-mono">${t.cluster_id != null ? `C#${t.cluster_id}` : '—'}</td>
+              <td><span class="badge-tag font-mono">${escapeHtml(t.status)}</span></td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    if (window.lucide) window.lucide.createIcons();
+  }
+
+  function initPaperFundControls() {
+    document.querySelectorAll('#pf-window-switcher [data-pf-window]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const w = Number(btn.getAttribute('data-pf-window'));
+        dispatchPaperFundAction('UPDATE_SETTINGS', { evaluation_window_days: w });
+      });
+    });
+
+    document.querySelectorAll('#pf-gov-mode-switcher [data-pf-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        dispatchPaperFundAction('UPDATE_SETTINGS', { governance_mode: btn.getAttribute('data-pf-mode') });
+      });
+    });
+
+    document.getElementById('select-pf-risk')?.addEventListener('change', (e) => {
+      dispatchPaperFundAction('UPDATE_SETTINGS', { base_risk_pct: Number(e.target.value) });
+    });
+
+    document.getElementById('btn-pf-run-tick')?.addEventListener('click', async () => {
+      await dispatchPaperFundAction('RUN_TICK_NOW');
+      showNotification('Paper Fund Evaluation Tick Completed');
+    });
+
+    document.getElementById('btn-pf-manual-reset')?.addEventListener('click', async () => {
+      await dispatchPaperFundAction('MANUAL_RESET_10K');
+      showNotification('Paper Fund Reset to New $10,000 Cycle');
+    });
+
+    document.getElementById('select-pf-cycle')?.addEventListener('change', (e) => {
+      state.pfSelectedCycleNumber = Number(e.target.value);
+      renderPaperFundPage();
+    });
+
+    document.querySelectorAll('#pf-journal-tabs [data-pf-jtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.pfJournalTab = btn.getAttribute('data-pf-jtab') || 'OPEN';
+        renderPaperFundPage();
+      });
+    });
+
+    document.getElementById('select-pf-filter-strategy')?.addEventListener('change', (e) => {
+      state.pfFilterStrategy = e.target.value;
+      renderPaperFundPage();
+    });
+    document.getElementById('select-pf-filter-cycle')?.addEventListener('change', (e) => {
+      state.pfFilterCycle = e.target.value;
+      renderPaperFundPage();
+    });
+    document.getElementById('select-pf-filter-outcome')?.addEventListener('change', (e) => {
+      state.pfFilterOutcome = e.target.value;
+      renderPaperFundPage();
+    });
+  }
+
+  /* ========================================================================
      17. SAFE BOOT SEQUENCE (Executed last after all declarations)
      ======================================================================== */
   async function boot() {
@@ -5276,6 +5873,7 @@ document.addEventListener('DOMContentLoaded', () => {
     initBlueprintApiExplorer();
     initActionButtons();
     initUserDrawingsUI();
+    initPaperFundControls();
 
     startHealthTickLoop();
     startHistoryPruneLoop();
@@ -5290,7 +5888,13 @@ document.addEventListener('DOMContentLoaded', () => {
       fetchInstitutionalContext(),
       fetchBotHistory(),
       loadDrawingsFromBackend(),
+      loadPaperFundFromApi(),
     ]);
+
+    window.addEventListener('goldusd:paperfund-ready', () => {
+      syncPaperFundWithLiveState();
+      if (state.currentTab === 'paper-fund') renderPaperFundPage();
+    });
 
     window.addEventListener('goldusd:institutional-ready', () => {
       if (state.coreLiveSignals.length > 0 || state.coreFutureSetups.length > 0 || state.ohlcHistory.length > 0) {

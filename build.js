@@ -21,6 +21,13 @@ const files = [
   'src/bots/institutional/cotPositioningBot.mjs',
   'src/bots/institutional/smtAndOrderFlowBot.mjs',
   'src/bots/institutional/institutionalOrchestrator.mjs',
+  'src/bots/paperFund/types.ts',
+  'src/bots/paperFund/unsupervisedClustering.mjs',
+  'src/bots/paperFund/strategyEvolutionEngine.mjs',
+  'src/bots/paperFund/learningAdvisor.mjs',
+  'src/bots/paperFund/paperExecutionEngine.mjs',
+  'src/bots/paperFund/paperStorage.mjs',
+  'src/bots/paperFund/paperFundOrchestrator.mjs',
 ];
 for (const file of files) {
   if (fs.existsSync(file)) {

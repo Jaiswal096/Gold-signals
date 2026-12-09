@@ -25,13 +25,24 @@
     import * as pruneOlderSignals from './src/utils/pruneOlderSignals.mjs';
     import * as institutionalOrchestrator from './src/bots/institutional/institutionalOrchestrator.mjs';
     import * as cotPositioningBot from './src/bots/institutional/cotPositioningBot.mjs';
+    import * as paperFundOrchestrator from './src/bots/paperFund/paperFundOrchestrator.mjs';
+    import * as paperStorage from './src/bots/paperFund/paperStorage.mjs';
+    import * as strategyEvolutionEngine from './src/bots/paperFund/strategyEvolutionEngine.mjs';
+    import * as paperExecutionEngine from './src/bots/paperFund/paperExecutionEngine.mjs';
     window.GoldUsdDynamicRR = dynamicRR;
     window.GoldUsdPruneOlderSignals = pruneOlderSignals;
     window.GoldUsdInstitutional = {
       ...institutionalOrchestrator,
       ...cotPositioningBot,
     };
+    window.GoldUsdPaperFund = {
+      ...paperFundOrchestrator,
+      ...paperStorage,
+      ...strategyEvolutionEngine,
+      ...paperExecutionEngine,
+    };
     window.dispatchEvent(new CustomEvent('goldusd:institutional-ready'));
+    window.dispatchEvent(new CustomEvent('goldusd:paperfund-ready'));
   </script>
   <!-- Deferred scripts: zero render blocking for ultra-fast first paint -->
   <script defer src="https://unpkg.com/lucide@latest"></script>
@@ -122,6 +133,9 @@
       </button>
       <button class="nav-tab" data-tab="blueprint">
         <i data-lucide="file-code-2"></i> Blueprint & API
+      </button>
+      <button class="nav-tab" data-tab="paper-fund">
+        <i data-lucide="wallet"></i> Paper Fund <span class="nav-tab-micro font-mono">$10K</span>
       </button>
     </div>
 
@@ -254,6 +268,10 @@
 
             <button type="button" class="demo-mode-pill" id="btn-demo-mode-toggle" aria-pressed="false" title="Preview card grid with labeled offline sample setups">
               Demo Mode
+            </button>
+
+            <button type="button" class="pf-muted-toggle-pill" id="btn-toggle-muted-bots" aria-pressed="false" style="display:none;" title="Toggle display of bots muted by Autonomous Paper Fund Governance">
+              Show Muted (0)
             </button>
 
             <span class="signals-count-badge font-mono" id="signals-count-badge">0 Active Setups</span>
@@ -1507,6 +1525,219 @@
           </div>
         </div>
 
+      </div>
+    </section>
+
+    <!-- ================================================================ -->
+    <!-- TAB 6: AUTONOMOUS $10K PAPER FUND & BOT EVOLUTION LAB           -->
+    <!-- ================================================================ -->
+    <section class="tab-content" id="tab-paper-fund">
+      <!-- 1. Top Control & Governance Header -->
+      <div class="glass-card pf-header-card">
+        <div class="pf-header-left">
+          <div class="pf-title-row">
+            <i data-lucide="wallet" class="text-gold"></i>
+            <h1 class="pf-page-title">Autonomous $10K Paper Fund &amp; Bot Evolution Lab</h1>
+            <span class="pf-cycle-badge font-mono" id="pf-cycle-badge">Cycle #1 — ACTIVE</span>
+            <span class="pf-blowup-pill font-mono" id="pf-blowup-counter">0 Blow-Ups</span>
+            <span class="badge-tag font-mono" id="pf-storage-badge">SYNCING...</span>
+          </div>
+          <p class="pf-subtitle">
+            Dual-track virtual capital allocator ($10,000 cycle auto-renewal on ≥90% drawdown), Bayesian Bandit weighting, Supervised MFE/MAE optimizer &amp; Unsupervised K-Means regime clustering.
+          </p>
+        </div>
+
+        <div class="pf-header-controls">
+          <div class="pf-ctrl-group" id="pf-window-switcher" role="group" aria-label="Evaluation Window">
+            <button type="button" class="pf-ctrl-pill active" data-pf-window="30">30D</button>
+            <button type="button" class="pf-ctrl-pill" data-pf-window="60">60D</button>
+            <button type="button" class="pf-ctrl-pill" data-pf-window="90">90D</button>
+            <button type="button" class="pf-ctrl-pill" data-pf-window="0">All Time</button>
+          </div>
+
+          <div class="pf-ctrl-group" id="pf-gov-mode-switcher" role="group" aria-label="Governance Mode">
+            <button type="button" class="pf-ctrl-pill active" data-pf-mode="SUPERVISED_APPROVAL">Supervised Approval</button>
+            <button type="button" class="pf-ctrl-pill pf-ctrl-auto" data-pf-mode="AUTONOMOUS">Autonomous Auto-Prune</button>
+          </div>
+
+          <div class="pf-action-row">
+            <label class="pf-risk-lbl font-mono" for="select-pf-risk">Risk:
+              <select id="select-pf-risk" class="pf-select font-mono">
+                <option value="0.5">0.5%</option>
+                <option value="1" selected>1.0%</option>
+                <option value="1.5">1.5%</option>
+                <option value="2">2.0%</option>
+                <option value="2.5">2.5%</option>
+                <option value="3">3.0%</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-gold btn-sm" id="btn-pf-run-tick"><i data-lucide="play"></i> Run Eval Tick</button>
+            <button type="button" class="btn btn-outline btn-sm" id="btn-pf-manual-reset"><i data-lucide="rotate-ccw"></i> Manual $10K Reset</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. KPI Telemetry Strip (5 Responsive Cards) -->
+      <div class="pf-kpi-grid" id="pf-kpi-grid">
+        <div class="glass-card pf-kpi-card">
+          <span class="pf-kpi-lbl">Paper Equity</span>
+          <strong class="pf-kpi-val font-mono tabular-nums" id="pf-kpi-equity">$10,000.00</strong>
+          <span class="pf-kpi-sub font-mono" id="pf-kpi-return">+0.00% vs $10,000 start</span>
+        </div>
+        <div class="glass-card pf-kpi-card">
+          <span class="pf-kpi-lbl">Cycle Drawdown</span>
+          <strong class="pf-kpi-val font-mono tabular-nums text-ruby" id="pf-kpi-dd">0.00%</strong>
+          <div class="pf-dd-track" title="Proximity toward 90% Blow-Up Auto-Renewal ($1,000 floor)">
+            <div class="pf-dd-fill" id="pf-kpi-dd-bar" style="width:0%;"></div>
+          </div>
+          <span class="pf-kpi-sub font-mono" id="pf-kpi-dd-sub">90% Auto-Renewal Floor ($1,000)</span>
+        </div>
+        <div class="glass-card pf-kpi-card">
+          <span class="pf-kpi-lbl">Active vs Pruned Bots</span>
+          <strong class="pf-kpi-val font-mono tabular-nums" id="pf-kpi-bots">—</strong>
+          <span class="pf-kpi-sub" id="pf-kpi-bots-sub">Bayesian Bandit Allocation Active</span>
+        </div>
+        <div class="glass-card pf-kpi-card">
+          <span class="pf-kpi-lbl">Long-Run Expectancy &amp; PF</span>
+          <strong class="pf-kpi-val font-mono tabular-nums text-emerald" id="pf-kpi-exp">+0.00 R • PF 1.00</strong>
+          <span class="pf-kpi-sub font-mono" id="pf-kpi-exp-sub">0 closed trades in window</span>
+        </div>
+        <div class="glass-card pf-kpi-card">
+          <span class="pf-kpi-lbl">Best Performing Bot</span>
+          <strong class="pf-kpi-val" id="pf-kpi-best-bot" style="font-size:14px;">—</strong>
+          <span class="pf-kpi-sub font-mono" id="pf-kpi-best-sub">Evaluating sample set...</span>
+        </div>
+      </div>
+
+      <!-- 3. Equity Curve & Blow-Up Cycle Archive (65% / 35%) -->
+      <div class="pf-chart-archive-grid">
+        <div class="glass-card pf-equity-card">
+          <div class="card-header">
+            <div class="chart-title">
+              <i data-lucide="line-chart" class="text-emerald"></i>
+              <span>Multi-Cycle Equity Curve</span>
+              <span class="chart-sub font-mono">$10,000 Baseline &amp; Drawdown Tracking</span>
+            </div>
+            <select id="select-pf-cycle" class="pf-select font-mono" aria-label="Select Cycle"></select>
+          </div>
+          <div class="pf-svg-wrap" id="pf-equity-svg-wrap">
+            <svg id="pf-equity-svg" viewBox="0 0 680 230" preserveAspectRatio="none" class="pf-equity-svg" role="img" aria-label="Paper Fund Equity Curve"></svg>
+          </div>
+        </div>
+
+        <div class="glass-card pf-archive-card">
+          <div class="card-header">
+            <div class="chart-title">
+              <i data-lucide="archive" class="text-gold"></i>
+              <span>Blow-Up &amp; Cycle Autopsy Archive</span>
+            </div>
+          </div>
+          <div class="pf-archive-list" id="pf-cycle-archive-list">
+            <div class="pf-empty-note">Cycle #1 Active — No Blow-Ups Recorded</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. Strategy Lifecycle & Auto-Pruning Scoreboard -->
+      <div class="glass-card pf-gov-card">
+        <div class="card-header">
+          <div class="chart-title">
+            <i data-lucide="shield-check" class="text-purple"></i>
+            <span>Strategy Lifecycle &amp; Auto-Pruning Scoreboard</span>
+            <span class="chart-sub">Click any row for session breakdown &amp; MFE/MAE rationale</span>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table pf-table">
+            <thead>
+              <tr>
+                <th>Strategy / Bot</th>
+                <th>Lifecycle Status</th>
+                <th>Bandit Weight</th>
+                <th>Trades (N)</th>
+                <th>Win Rate</th>
+                <th>SL Hit %</th>
+                <th>Expectancy (R)</th>
+                <th>Profit Factor</th>
+                <th>Net $</th>
+                <th>URL Control</th>
+              </tr>
+            </thead>
+            <tbody id="pf-gov-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 5. Supervised & Unsupervised Bot Improvement Console (2-Col) -->
+      <div class="pf-advisor-grid">
+        <div class="glass-card pf-advisor-card">
+          <div class="card-header">
+            <div class="chart-title">
+              <i data-lucide="sparkles" class="text-gold"></i>
+              <span>Supervised Tuning Proposals (MFE/MAE &amp; Sessions)</span>
+            </div>
+            <span class="badge-tag font-mono" id="pf-prop-count-badge">0 Proposals</span>
+          </div>
+          <div class="pf-proposals-list" id="pf-proposals-list">
+            <div class="pf-empty-note">Collecting ≥ 20 closed trades per strategy for MFE/MAE &amp; session diagnostics.</div>
+          </div>
+        </div>
+
+        <div class="glass-card pf-advisor-card">
+          <div class="card-header">
+            <div class="chart-title">
+              <i data-lucide="network" class="text-cyan"></i>
+              <span>Unsupervised Regime Clusters (K-Means k=4)</span>
+            </div>
+            <span class="badge-tag font-mono" id="pf-cluster-status-badge">COLLECTING</span>
+          </div>
+          <div class="pf-clusters-grid" id="pf-clusters-grid">
+            <div class="pf-empty-note">Collecting samples (0/32) for Unsupervised Regime Clustering.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 6. Trade Journal & Shadow Ledger -->
+      <div class="glass-card pf-journal-card">
+        <div class="card-header pf-journal-header">
+          <div class="pf-journal-tabs" id="pf-journal-tabs" role="tablist">
+            <button type="button" class="pf-jtab active" data-pf-jtab="OPEN">Open Paper Positions (<span id="pf-jcnt-open">0</span>)</button>
+            <button type="button" class="pf-jtab" data-pf-jtab="CLOSED">Closed Paper Trades ($10K) (<span id="pf-jcnt-closed">0</span>)</button>
+            <button type="button" class="pf-jtab" data-pf-jtab="SHADOW">Shadow Audit Ledger (All Bots) (<span id="pf-jcnt-shadow">0</span>)</button>
+          </div>
+          <div class="pf-journal-filters">
+            <select id="select-pf-filter-strategy" class="pf-select font-mono" aria-label="Filter Journal by Strategy">
+              <option value="ALL">All Strategies</option>
+            </select>
+            <select id="select-pf-filter-cycle" class="pf-select font-mono" aria-label="Filter Journal by Cycle">
+              <option value="ALL">All Cycles</option>
+            </select>
+            <select id="select-pf-filter-outcome" class="pf-select font-mono" aria-label="Filter Journal by Outcome">
+              <option value="ALL">All Outcomes</option>
+              <option value="TP">Wins (TP)</option>
+              <option value="SL">Losses (SL)</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-responsive">
+          <table class="data-table pf-table">
+            <thead>
+              <tr>
+                <th>Time (Local)</th>
+                <th>Bot / Strategy</th>
+                <th>Dir</th>
+                <th>Entry / SL / Exit</th>
+                <th>Lots</th>
+                <th>Net PnL ($)</th>
+                <th>Realized R</th>
+                <th>MFE / MAE</th>
+                <th>Cluster #</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="pf-journal-tbody"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
