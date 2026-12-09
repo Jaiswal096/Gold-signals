@@ -41,6 +41,31 @@ export function getAdminSupabaseEnvMeta() {
   };
 }
 
+class ServerlessNoopWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  CONNECTING = 0;
+  OPEN = 1;
+  CLOSING = 2;
+  CLOSED = 3;
+  readyState = 3;
+  url: string;
+  protocol = '';
+  onopen: ((ev: unknown) => void) | null = null;
+  onmessage: ((ev: unknown) => void) | null = null;
+  onclose: ((ev: unknown) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  constructor(address: string | URL) {
+    this.url = String(address);
+  }
+  close() {}
+  send() {}
+  addEventListener() {}
+  removeEventListener() {}
+}
+
 function getAdminSupabaseClient(): { client: SupabaseClient | null; meta: ReturnType<typeof getAdminSupabaseEnvMeta> } {
   const meta = getAdminSupabaseEnvMeta();
   if (!meta.configured) return { client: null, meta };
@@ -51,6 +76,12 @@ function getAdminSupabaseClient(): { client: SupabaseClient | null; meta: Return
       persistSession: false,
       autoRefreshToken: false,
       detectSessionInUrl: false,
+    },
+    realtime: {
+      // Prevent @supabase/realtime-js from throwing on Node 20 Lambda when native WebSocket is absent
+      transport: (typeof globalThis.WebSocket === 'function'
+        ? globalThis.WebSocket
+        : ServerlessNoopWebSocket) as unknown as NonNullable<NonNullable<Parameters<typeof createClient>[2]>['realtime']>['transport'],
     },
     global: {
       fetch: (...args) => globalThis.fetch(...args),
