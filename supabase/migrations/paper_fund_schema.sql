@@ -3,154 +3,132 @@
 -- Additive migration: zero alterations to existing core signal tables.
 -- =====================================================================
 
--- 1. Paper Account Cycles ($10,000 starting equity, preserved forever on blow-up)
-CREATE TABLE IF NOT EXISTS public.paper_cycles (
-  id TEXT PRIMARY KEY,
-  cycle_number INTEGER NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'BLOWN', 'COMPLETED_MILESTONE')),
-  starting_balance NUMERIC(12, 2) NOT NULL DEFAULT 10000.00,
-  current_balance NUMERIC(12, 2) NOT NULL DEFAULT 10000.00,
-  current_equity NUMERIC(12, 2) NOT NULL DEFAULT 10000.00,
-  peak_equity NUMERIC(12, 2) NOT NULL DEFAULT 10000.00,
-  max_drawdown_pct NUMERIC(6, 2) NOT NULL DEFAULT 0.00,
-  total_trades INTEGER NOT NULL DEFAULT 0,
-  win_count INTEGER NOT NULL DEFAULT 0,
-  loss_count INTEGER NOT NULL DEFAULT 0,
-  started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  ended_at TIMESTAMPTZ,
-  blowup_reason TEXT,
-  blowup_culprit_strategies JSONB NOT NULL DEFAULT '[]'::jsonb,
-  top_winning_strategies JSONB NOT NULL DEFAULT '[]'::jsonb,
-  equity_curve JSONB NOT NULL DEFAULT '[]'::jsonb
+-- 1. $10,000 Paper Account Cycles (Append-Only Blow-Up & Renewal History)
+create table if not exists public.paper_cycles (
+  id uuid primary key default gen_random_uuid(),
+  cycle_number integer not null unique,
+  status text not null check (status in ('ACTIVE', 'BLOWN', 'COMPLETED_MILESTONE')),
+  starting_balance numeric(14,2) not null default 10000.00,
+  current_balance numeric(14,2) not null default 10000.00,
+  current_equity numeric(14,2) not null default 10000.00,
+  peak_equity numeric(14,2) not null default 10000.00,
+  max_drawdown_pct numeric(6,2) not null default 0.00,
+  total_trades integer not null default 0,
+  win_count integer not null default 0,
+  loss_count integer not null default 0,
+  started_at timestamptz not null default now(),
+  ended_at timestamptz,
+  blowup_reason text,
+  blowup_culprit_strategies jsonb not null default '[]'::jsonb,
+  top_winning_strategies jsonb not null default '[]'::jsonb
 );
 
-CREATE INDEX IF NOT EXISTS idx_paper_cycles_number
-  ON public.paper_cycles (cycle_number DESC);
-
--- 2. Dual-Track Execution Journal + Shadow Ledger (ML Feature Telemetry)
-CREATE TABLE IF NOT EXISTS public.paper_trades (
-  id TEXT PRIMARY KEY,
-  cycle_id TEXT NOT NULL REFERENCES public.paper_cycles(id) ON DELETE CASCADE,
-  signal_id TEXT NOT NULL,
-  track TEXT NOT NULL CHECK (track IN ('LIVE_PAPER_FUND', 'SHADOW_AUDIT')),
-  bot_source TEXT NOT NULL,
-  strategy_key TEXT NOT NULL,
-  timeframe TEXT NOT NULL,
-  direction TEXT NOT NULL CHECK (direction IN ('BUY', 'SELL')),
-  status TEXT NOT NULL CHECK (
-    status IN ('OPEN', 'TP1_HIT', 'TP2_HIT', 'TP3_HIT', 'SL_HIT', 'EXPIRED', 'LIQUIDATED')
-  ),
-  entry_price NUMERIC(10, 2) NOT NULL,
-  stop_loss NUMERIC(10, 2) NOT NULL,
-  tp1 NUMERIC(10, 2) NOT NULL,
-  tp2 NUMERIC(10, 2),
-  tp3 NUMERIC(10, 2),
-  exit_price NUMERIC(10, 2),
-  lot_size NUMERIC(8, 2) NOT NULL,
-  risk_usd NUMERIC(12, 2) NOT NULL,
-  spread_cost_usd NUMERIC(10, 2) NOT NULL DEFAULT 0,
-  commission_usd NUMERIC(10, 2) NOT NULL DEFAULT 0,
-  gross_pnl_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  net_pnl_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  realized_r NUMERIC(8, 3) NOT NULL DEFAULT 0,
-  mfe_r NUMERIC(8, 3) NOT NULL DEFAULT 0,
-  mae_r NUMERIC(8, 3) NOT NULL DEFAULT 0,
-  confidence_at_entry INTEGER NOT NULL DEFAULT 75,
-  session_tag TEXT NOT NULL DEFAULT 'ASIAN',
-  hour_utc INTEGER NOT NULL DEFAULT 0,
-  atr14_at_entry NUMERIC(8, 2) NOT NULL DEFAULT 3.00,
-  sl_atr_ratio NUMERIC(8, 3) NOT NULL DEFAULT 1.000,
-  vwap_zscore_at_entry NUMERIC(8, 3) NOT NULL DEFAULT 0.000,
-  ema_spread_at_entry NUMERIC(8, 3) NOT NULL DEFAULT 0.000,
-  body_wick_ratio NUMERIC(8, 3) NOT NULL DEFAULT 0.500,
-  cot_regime_at_entry TEXT DEFAULT 'NEUTRAL',
-  sweep_detected BOOLEAN NOT NULL DEFAULT FALSE,
-  cluster_id INTEGER,
-  opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  closed_at TIMESTAMPTZ,
-  UNIQUE (signal_id, track)
+-- 2. Dual-Track Execution Journal (Live $10K Paper Fund + Unbiased Shadow Audit)
+create table if not exists public.paper_trades (
+  id uuid primary key default gen_random_uuid(),
+  cycle_id uuid references public.paper_cycles(id) on delete cascade,
+  signal_id text not null,
+  track text not null check (track in ('LIVE_PAPER_FUND', 'SHADOW_AUDIT')),
+  bot_source text not null,
+  strategy_key text not null,
+  timeframe text not null,
+  direction text not null check (direction in ('BUY', 'SELL')),
+  status text not null check (status in ('OPEN', 'TP1_HIT', 'TP2_HIT', 'TP3_HIT', 'SL_HIT', 'EXPIRED', 'LIQUIDATED')),
+  entry_price numeric(12,2) not null,
+  stop_loss numeric(12,2) not null,
+  tp1 numeric(12,2),
+  tp2 numeric(12,2),
+  tp3 numeric(12,2),
+  exit_price numeric(12,2),
+  lot_size numeric(8,2) not null default 0.01,
+  risk_usd numeric(12,2) not null default 100.00,
+  spread_cost_usd numeric(10,2) not null default 0.00,
+  commission_usd numeric(10,2) not null default 0.00,
+  gross_pnl_usd numeric(12,2) not null default 0.00,
+  net_pnl_usd numeric(12,2) not null default 0.00,
+  realized_r numeric(8,3) not null default 0.000,
+  mfe_r numeric(8,3) not null default 0.000,
+  mae_r numeric(8,3) not null default 0.000,
+  confidence_at_entry numeric(5,2),
+  session_tag text,
+  hour_utc integer,
+  atr14_at_entry numeric(10,4),
+  sl_atr_ratio numeric(8,3),
+  vwap_zscore_at_entry numeric(8,3),
+  ema_spread_at_entry numeric(10,4),
+  body_wick_ratio numeric(8,3),
+  cot_regime_at_entry text,
+  sweep_detected boolean not null default false,
+  cluster_id integer,
+  opened_at timestamptz not null default now(),
+  closed_at timestamptz,
+  unique (signal_id, track)
 );
 
-CREATE INDEX IF NOT EXISTS idx_paper_trades_cycle_track
-  ON public.paper_trades (cycle_id, track, opened_at DESC);
+create index if not exists idx_paper_trades_status on public.paper_trades(status);
+create index if not exists idx_paper_trades_strategy_closed on public.paper_trades(strategy_key, closed_at desc);
 
-CREATE INDEX IF NOT EXISTS idx_paper_trades_strategy
-  ON public.paper_trades (strategy_key, status, closed_at DESC);
-
--- 3. Strategy Lifecycle State Machine & Multi-Armed Bandit Weights
-CREATE TABLE IF NOT EXISTS public.strategy_governance (
-  strategy_key TEXT PRIMARY KEY,
-  display_name TEXT NOT NULL,
-  lifecycle_state TEXT NOT NULL CHECK (
-    lifecycle_state IN ('ACTIVE', 'PROBATION', 'MUTED_FROM_LIVE', 'RETIRED')
-  ) DEFAULT 'ACTIVE',
-  bandit_weight NUMERIC(6, 4) NOT NULL DEFAULT 0.1429,
-  ucb_score NUMERIC(8, 4) NOT NULL DEFAULT 0.0000,
-  rolling_30d_trades INTEGER NOT NULL DEFAULT 0,
-  rolling_90d_trades INTEGER NOT NULL DEFAULT 0,
-  win_rate_pct NUMERIC(6, 2) NOT NULL DEFAULT 0,
-  expectancy_r NUMERIC(8, 3) NOT NULL DEFAULT 0,
-  profit_factor NUMERIC(8, 2) NOT NULL DEFAULT 1.00,
-  sl_hit_rate_pct NUMERIC(6, 2) NOT NULL DEFAULT 0,
-  current_loss_streak INTEGER NOT NULL DEFAULT 0,
-  net_pnl_usd NUMERIC(12, 2) NOT NULL DEFAULT 0,
-  blowup_involvement_count INTEGER NOT NULL DEFAULT 0,
-  auto_decision_reason TEXT,
-  last_evaluated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  manual_override TEXT NOT NULL CHECK (
-    manual_override IN ('NONE', 'FORCE_KEEP', 'FORCE_REMOVE')
-  ) DEFAULT 'NONE',
-  session_breakdown JSONB NOT NULL DEFAULT '{}'::jsonb,
-  avg_mfe_r NUMERIC(8, 3) NOT NULL DEFAULT 0,
-  avg_mae_r NUMERIC(8, 3) NOT NULL DEFAULT 0
+-- 3. Strategy Lifecycle & Multi-Armed Bandit Governance
+create table if not exists public.strategy_governance (
+  strategy_key text primary key,
+  display_name text not null,
+  lifecycle_state text not null default 'ACTIVE' check (lifecycle_state in ('ACTIVE', 'PROBATION', 'MUTED_FROM_LIVE', 'RETIRED')),
+  bandit_weight numeric(6,4) not null default 0.2000,
+  ucb_score numeric(10,4) not null default 0.0000,
+  rolling_30d_trades integer not null default 0,
+  rolling_90d_trades integer not null default 0,
+  win_rate_pct numeric(6,2) not null default 0.00,
+  expectancy_r numeric(8,3) not null default 0.000,
+  profit_factor numeric(8,3) not null default 0.000,
+  sl_hit_rate_pct numeric(6,2) not null default 0.00,
+  current_loss_streak integer not null default 0,
+  net_pnl_usd numeric(14,2) not null default 0.00,
+  blowup_involvement_count integer not null default 0,
+  auto_decision_reason text,
+  manual_override text not null default 'NONE' check (manual_override in ('NONE', 'FORCE_KEEP', 'FORCE_REMOVE')),
+  last_evaluated_at timestamptz not null default now()
 );
 
 -- 4. Supervised + Unsupervised Tuning Proposals & Active Overrides
-CREATE TABLE IF NOT EXISTS public.bot_tuning_proposals (
-  id TEXT PRIMARY KEY,
-  target_strategy_key TEXT NOT NULL,
-  learning_type TEXT NOT NULL CHECK (
-    learning_type IN ('SUPERVISED_MFE_MAE', 'SUPERVISED_SESSION_SLICE', 'UNSUPERVISED_REGIME_CLUSTER')
-  ),
-  severity TEXT NOT NULL CHECK (severity IN ('HIGH', 'MEDIUM', 'LOW')),
-  sample_size INTEGER NOT NULL DEFAULT 0,
-  evidence_summary TEXT NOT NULL,
-  parameter_key TEXT NOT NULL CHECK (
-    parameter_key IN ('slAtrBufferDelta', 'breakevenAtR', 'minConfidenceFloor', 'blockedSessions', 'blockedClusters', 'minRRFloor')
-  ),
-  current_value JSONB,
-  proposed_value JSONB,
-  expected_accuracy_lift_pct NUMERIC(6, 2) NOT NULL DEFAULT 0,
-  status TEXT NOT NULL CHECK (
-    status IN ('PENDING', 'AUTO_APPLIED', 'APPROVED', 'REJECTED', 'ROLLED_BACK')
-  ) DEFAULT 'PENDING',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  applied_at TIMESTAMPTZ
-);
-
-CREATE TABLE IF NOT EXISTS public.bot_tuning_overrides (
-  strategy_key TEXT PRIMARY KEY,
-  sl_atr_buffer_delta NUMERIC(5, 2) NOT NULL DEFAULT 0.00,
-  breakeven_at_r NUMERIC(5, 2),
-  min_confidence_floor INTEGER,
-  blocked_sessions JSONB NOT NULL DEFAULT '[]'::jsonb,
-  blocked_clusters JSONB NOT NULL DEFAULT '[]'::jsonb,
-  min_rr_floor NUMERIC(4, 2) NOT NULL DEFAULT 2.00,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+create table if not exists public.bot_tuning_proposals (
+  id uuid primary key default gen_random_uuid(),
+  target_strategy_key text not null,
+  learning_type text not null check (learning_type in ('SUPERVISED_MFE_MAE', 'SUPERVISED_SESSION_SLICE', 'UNSUPERVISED_REGIME_CLUSTER')),
+  severity text not null check (severity in ('HIGH', 'MEDIUM', 'LOW')),
+  sample_size integer not null default 0,
+  evidence_summary text not null,
+  parameter_key text not null,
+  current_value jsonb,
+  proposed_value jsonb not null,
+  expected_accuracy_lift_pct numeric(6,2),
+  status text not null default 'PENDING' check (status in ('PENDING', 'AUTO_APPLIED', 'APPROVED', 'REJECTED', 'ROLLED_BACK')),
+  created_at timestamptz not null default now(),
+  applied_at timestamptz
 );
 
 -- 5. Singleton Governance Settings
-CREATE TABLE IF NOT EXISTS public.paper_fund_settings (
-  id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-  starting_capital_usd NUMERIC(12, 2) NOT NULL DEFAULT 10000.00,
-  base_risk_pct NUMERIC(5, 2) NOT NULL DEFAULT 1.00,
-  max_concurrent_trades INTEGER NOT NULL DEFAULT 3,
-  blowup_equity_threshold_usd NUMERIC(12, 2) NOT NULL DEFAULT 1000.00,
-  evaluation_window_days INTEGER NOT NULL DEFAULT 30,
-  min_trades_before_pruning INTEGER NOT NULL DEFAULT 25,
-  governance_mode TEXT NOT NULL CHECK (governance_mode IN ('AUTONOMOUS', 'SUPERVISED_APPROVAL')) DEFAULT 'SUPERVISED_APPROVAL',
-  auto_apply_tuning_overrides BOOLEAN NOT NULL DEFAULT FALSE,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+create table if not exists public.paper_fund_settings (
+  id integer primary key default 1 check (id = 1),
+  starting_capital_usd numeric(14,2) not null default 10000.00,
+  base_risk_pct numeric(5,2) not null default 1.00,
+  max_concurrent_trades integer not null default 3,
+  blowup_equity_threshold_usd numeric(14,2) not null default 1000.00,
+  evaluation_window_days integer not null default 30,
+  min_trades_before_pruning integer not null default 25,
+  governance_mode text not null default 'SUPERVISED_APPROVAL' check (governance_mode in ('AUTONOMOUS', 'SUPERVISED_APPROVAL')),
+  auto_apply_tuning_overrides boolean not null default false,
+  updated_at timestamptz not null default now()
 );
 
-INSERT INTO public.paper_fund_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+-- Seed Initial Settings & Active Cycle #1 ($10,000)
+insert into public.paper_fund_settings (id) values (1) on conflict (id) do nothing;
+insert into public.paper_cycles (cycle_number, status, starting_balance, current_balance, current_equity, peak_equity)
+values (1, 'ACTIVE', 10000.00, 10000.00, 10000.00, 10000.00)
+on conflict (cycle_number) do nothing;
+
+-- Enable Row Level Security (Netlify Functions use secret key; browser has zero direct write access)
+alter table public.paper_cycles enable row level security;
+alter table public.paper_trades enable row level security;
+alter table public.strategy_governance enable row level security;
+alter table public.bot_tuning_proposals enable row level security;
+alter table public.paper_fund_settings enable row level security;
